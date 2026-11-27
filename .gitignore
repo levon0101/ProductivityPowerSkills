@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Claude Code personal settings
+.claude/settings.local.json
+
+# OS files
+.DS_Store
+Thumbs.db

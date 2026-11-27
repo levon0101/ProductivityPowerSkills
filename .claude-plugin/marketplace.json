@@ -1,0 +1,14 @@
+{
+  "name": "productivity-power-skills",
+  "owner": {
+    "name": "ProductivityPowerSkills"
+  },
+  "description": "Small, ready-to-use skills that save time and tokens for people who work with AI agents.",
+  "plugins": [
+    {
+      "name": "productivity-power-skills",
+      "source": "./",
+      "description": "Small, ready-to-use skills that save time and tokens for people who work with AI agents."
+    }
+  ]
+}
