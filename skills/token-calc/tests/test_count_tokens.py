@@ -1,7 +1,7 @@
 """Unit tests for count_tokens.py. Standard library only.
 
 Run from the repo root:
-    python -m unittest discover -s skills/token-calculator/tests -v
+    python -m unittest discover -s skills/token-calc/tests -v
 
 All fixtures live in temp folders, never in this repo. Walk tests replace the
 git call, so they pass inside or outside a git repo. Git tests are skipped

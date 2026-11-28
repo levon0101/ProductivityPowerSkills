@@ -1,5 +1,5 @@
 ---
-name: token-calculator
+name: token-calc
 description: Estimate how many tokens are in a file, a folder or a whole repo, offline and with no API key. Counts text files only (code, docs, config), follows .gitignore, skips binary files and build or dependency folders, and reports the total, the biggest files and the tokens per file type. Use when the user asks how many tokens a file, folder, project or repo has, whether some files fit in a context window, or which files or file types use the most tokens.
 allowed-tools: Bash(python "${CLAUDE_SKILL_DIR}/scripts/count_tokens.py" *), Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/count_tokens.py" *), Bash(py "${CLAUDE_SKILL_DIR}/scripts/count_tokens.py" *)
 ---

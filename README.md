@@ -4,7 +4,7 @@ A Claude Code plugin with small, ready-to-use skills that save time and tokens f
 
 ## Skills
 
-### token-calculator
+### token-calc
 
 Estimates how many tokens are in a file, a folder or a whole repo. It counts text files only, follows `.gitignore`, and skips binary files and build or dependency folders. It reports the total, the biggest files and the tokens per file type.
 
@@ -13,6 +13,8 @@ Example prompts:
 - "How many tokens are in this folder?"
 - "Which files in this repo use the most tokens?"
 - "Do the files in docs fit in my context window?"
+
+You can also call it directly by typing `/token-calc <path>`, or the full name `/productivity-power-skills:token-calc <path>`. For example, `/token-calc .` counts the current folder.
 
 The numbers are an offline estimate (about 3 characters per token), not an exact count. Real counts depend on the model.
 
@@ -45,7 +47,7 @@ New work goes through two agents in `.claude/agents/`: the `project-manager` pla
 Run the tests:
 
 ```
-python -m unittest discover -s skills/token-calculator/tests -v
+python -m unittest discover -s skills/token-calc/tests -v
 ```
 
 ## License
