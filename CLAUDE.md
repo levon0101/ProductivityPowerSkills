@@ -12,6 +12,9 @@ skills/<skill-name>/   one folder per skill, shipped with the plugin
   SKILL.md             instructions the agent reads
   scripts/             Python scripts the skill runs
   tests/               unit tests for the scripts
+shared/                code the skills share, shipped with the plugin
+  pps_shared/          Python package: file finder, token estimate, console output
+  tests/               unit tests for the shared code
 .claude/agents/        the team that builds this repo (not shipped)
   project-manager.md
   developer.md
@@ -33,6 +36,7 @@ The user gives direction. The `project-manager` agent turns it into small tasks,
 - Keep `SKILL.md` short (under 200 lines). Put logic in scripts: a script runs without filling the agent's context.
 - Refer to bundled files with `${CLAUDE_SKILL_DIR}`, inside double quotes: `python "${CLAUDE_SKILL_DIR}/scripts/x.py"`. The quotes matter on Windows, where the path has backslashes.
 - Scripts: Python 3.9+, standard library only, and they must run on Windows, macOS and Linux. Use `pathlib`, read text as UTF-8 with a fallback, and never crash on odd input.
+- Code that two or more skills need lives once in `shared/pps_shared/`. A script finds it three folders above its own folder; copy the bootstrap block from the top of `skills/token-calc/scripts/count_tokens.py`. Never import from another skill's folder.
 - Every script gets unit tests (stdlib `unittest`) in `skills/<name>/tests/`.
 - Skills work offline and need no API key, unless that is the point of the skill.
 - Data that goes stale (prices, model limits) lives in one data file with a "last updated" date.
@@ -43,8 +47,11 @@ The user gives direction. The `project-manager` agent turns it into small tasks,
 # Tests for one skill
 python -m unittest discover -s skills/<name>/tests -v
 
-# Tests for all skills
-for d in skills/*/tests; do python -m unittest discover -s "$d" || exit 1; done
+# Tests for the shared code
+python -m unittest discover -s shared/tests -v
+
+# All tests: shared code and every skill
+(for d in shared/tests skills/*/tests; do python -m unittest discover -s "$d" || exit 1; done)
 
 # Check the plugin and marketplace files
 claude plugin validate .

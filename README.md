@@ -18,6 +18,43 @@ You can also call it directly by typing `/token-calc <path>`, or the full name `
 
 The numbers are an offline estimate (about 3 characters per token), not an exact count. Real counts depend on the model.
 
+### dir-tree
+
+Shows a project's folder and file tree in a short form, with estimated tokens for each folder and file. It follows `.gitignore`, skips build, dependency and binary files, folds big folders, and marks entry points, config files, docs and test folders. Claude can also use it by itself when it starts work in a project, to choose which files to read.
+
+Example prompts:
+
+- "Show me the structure of this project."
+- "Where should a new API endpoint go in this repo?"
+- "Where are the tests in this codebase?"
+
+You can also call it directly by typing `/dir-tree <folder>`, or the full name `/productivity-power-skills:dir-tree <folder>`. For example, `/dir-tree .` maps the current folder.
+
+Options:
+
+- `-L N`: show at most N levels.
+- `-d`: folders only, no files.
+- `-a`: every file, also ignored, build, dependency and binary files.
+- `--max-lines N`: line budget for the tree (default 200, 0 = no limit).
+
+Sample output for this repo, with `--max-lines 12` to keep it short (the notes after the tree are left out):
+
+```
+ProductivityPowerSkills/ (22 files, ~55k tokens)
+  .claude/agents/ (2 files, ~1.8k)
+    developer.md ~765
+    project-manager.md ~1k
+  .claude-plugin/ (2 files, ~186, folded)
+  docs/BACKLOG.md ~1.8k [docs]
+  shared/ (8 files, ~9.7k, folded)
+  skills/ (6 files, ~39k, folded)
+  .gitignore ~46
+  CLAUDE.md ~906 [docs]
+  README.md ~1.2k [docs]
+```
+
+A folded folder shows only its totals. To see inside it, run dir-tree on that folder. The token numbers are offline estimates, as in token-calc.
+
 ## Install
 
 In Claude Code, type:
@@ -44,11 +81,15 @@ A local folder path also works in place of `<owner>/<repo>`, for example `./Prod
 
 New work goes through two agents in `.claude/agents/`: the `project-manager` plans it and reviews it, and the `developer` builds it. See `CLAUDE.md` for the workflow. To talk to the project manager directly, run `claude --agent project-manager` in this folder.
 
-Run the tests:
+Code that the skills share lives in `shared/pps_shared/`, and a skill never imports from another skill's folder.
+
+Run all tests (in bash, or Git Bash on Windows):
 
 ```
-python -m unittest discover -s skills/token-calc/tests -v
+(for d in shared/tests skills/*/tests; do python -m unittest discover -s "$d" || exit 1; done)
 ```
+
+To test one part only, pass its folder, for example `python -m unittest discover -s skills/dir-tree/tests -v`.
 
 ## License
 

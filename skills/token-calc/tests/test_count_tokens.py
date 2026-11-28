@@ -6,15 +6,16 @@ Run from the repo root:
 All fixtures live in temp folders, never in this repo. Walk tests replace the
 git call, so they pass inside or outside a git repo. Git tests are skipped
 when git is missing and do not read the user's own git config.
+
+The file finder and the estimate live in shared/pps_shared, so mocks patch
+those modules. Tests that only call shared functions are in shared/tests.
 """
 
 import ast
-import codecs
 import contextlib
 import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -24,9 +25,12 @@ from pathlib import Path
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "count_tokens.py"
+SHARED = Path(__file__).resolve().parents[3] / "shared"
 sys.path.insert(0, str(SCRIPT.parent))
 
 import count_tokens as ct  # noqa: E402  (needs the path set above)
+from pps_shared import files as pps_files  # noqa: E402  (count_tokens put shared/ on the path)
+from pps_shared import tokens as pps_tokens  # noqa: E402
 
 REAL_OPEN = open
 
@@ -66,11 +70,12 @@ def table_rows(output, title):
     return rows
 
 
-def reference_counts(text):
-    """Slow, simple version of the counting rules, used to check the fast one."""
-    counted = re.sub(r"[ \t]{2,}", " ", text).replace("\r\n", "\n")
-    other = sum(1 for char in counted if ord(char) >= 128)
-    return len(counted) - other, other
+def child_env():
+    """Environment for a child Python: it may write bytecode, and it prints UTF-8."""
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
 
 
 class TempFolderTest(unittest.TestCase):
@@ -87,7 +92,7 @@ class WalkTest(TempFolderTest):
 
     def setUp(self):
         super().setUp()
-        patcher = mock.patch.object(ct, "git_ls_files", return_value=None)
+        patcher = mock.patch.object(pps_files, "git_ls_files", return_value=None)
         self.git_mock = patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -106,7 +111,7 @@ class EstimateTests(TempFolderTest):
     def test_indent_run_counts_as_one_character(self):
         path = self.root / "f.py"
         path.write_bytes(b"def f():\n        return 1\n")
-        self.assertEqual(ct.measure_file(str(path))[:2], (19, 0))
+        self.assertEqual(pps_tokens.measure_file(str(path))[:2], (19, 0))
         self.assertEqual(self.tokens("def f():\n        return 1\n"), 6)
 
     def test_crlf_and_lf_give_the_same_count(self):
@@ -130,37 +135,6 @@ class EstimateTests(TempFolderTest):
     def test_chars_per_token_option(self):
         self.assertEqual(self.tokens("hello world\n", "--chars-per-token", "6"), 2)
 
-    def test_chunk_size_does_not_change_the_count(self):
-        line = "def f():\r\n\t    return '日本語 ✓ 😀'   \r\n  x\t\ty  z\r\n"
-        text = line * 300 + "end  \r"
-        expected = reference_counts(text)
-        for encoding in ("utf-8", "utf-16"):
-            path = self.root / f"chunks-{encoding}.txt"
-            data = text.encode(encoding)
-            path.write_bytes(data)
-            self.assertGreater(len(data), ct.SNIFF_BYTES)
-            for chunk_size in (1, 7, ct.CHUNK_BYTES):
-                with self.subTest(encoding=encoding, chunk_size=chunk_size):
-                    measured = ct.measure_file(str(path), chunk_size=chunk_size)
-                    self.assertEqual(measured, expected + (len(data),))
-
-    def test_counter_joins_runs_and_crlf_split_between_pieces(self):
-        counter = ct.CharCounter()
-        for piece in ["a ", " ", "  b\r", "\n", "c\t", "\td"]:
-            counter.add(piece)
-        whole = ct.CharCounter()
-        whole.add("a    b\r\nc\t\td")
-        self.assertEqual(counter.chars, whole.chars)
-        self.assertEqual(counter.chars, 7)  # a, run, b, CRLF, c, run, d
-
-    def test_rounding(self):
-        self.assertEqual(ct.estimate_tokens(0, 0), 0)
-        self.assertEqual(ct.estimate_tokens(1, 0), 1)       # at least 1
-        self.assertEqual(ct.estimate_tokens(4, 0), 1)       # 1.33
-        self.assertEqual(ct.estimate_tokens(5, 0), 2)       # 1.67
-        self.assertEqual(ct.estimate_tokens(0, 3), 2)       # 3 / 1.5
-        self.assertEqual(ct.estimate_tokens(15, 0, 6.0), 3)  # 2.5 rounds up
-
 
 class DetectionTests(WalkTest):
     """Text or binary, and which encoding."""
@@ -173,7 +147,7 @@ class DetectionTests(WalkTest):
             opened.append(os.path.basename(os.fspath(file)))
             return REAL_OPEN(file, *args, **kwargs)
 
-        with mock.patch.object(ct, "open", spy_open, create=True):
+        with mock.patch.object(pps_tokens, "open", spy_open, create=True):
             report = run_json(self.root)
         self.assertEqual(report["skipped"]["binary"], 1)
         self.assertEqual(report["files_counted"], 1)
@@ -197,43 +171,13 @@ class DetectionTests(WalkTest):
         self.assertEqual(report["files_counted"], 1)
         self.assertEqual(report["estimated_tokens"], 4)
 
-    def test_utf32_and_utf8_bom(self):
-        # The UTF-32 LE mark starts with the UTF-16 LE mark, so UTF-32 must be checked first.
-        self.assertEqual(ct.sniff_encoding(codecs.BOM_UTF32_LE + b"h\0\0\0"), "utf-32")
-        wide = self.root / "wide32.txt"
-        wide.write_bytes("hello world\n".encode("utf-32"))
-        self.assertEqual(ct.measure_file(str(wide))[:2], (12, 0))
-        path = self.root / "bom.txt"
-        path.write_bytes(codecs.BOM_UTF8 + b"hello world\n")
-        self.assertEqual(ct.measure_file(str(path))[:2], (12, 0))  # the BOM is not counted
-
-    def test_utf8_cut_at_the_sniff_edge_is_text(self):
-        data = ("a" * (ct.SNIFF_BYTES - 1) + "日本").encode("utf-8")
-        self.assertEqual(ct.sniff_encoding(data[:ct.SNIFF_BYTES]), "utf-8")
-        path = self.root / "edge.txt"
-        path.write_bytes(data)
-        self.assertEqual(ct.measure_file(str(path)), (ct.SNIFF_BYTES - 1, 2, len(data)))
-
-    def test_cp1252_text_is_text(self):
-        data = "café résumé naïve\n".encode("cp1252")
-        self.assertEqual(ct.sniff_encoding(data), "latin-1")
-        path = self.root / "old.txt"
-        path.write_bytes(data)
-        self.assertEqual(ct.measure_file(str(path)), (14, 4, len(data)))
-
     def test_many_control_bytes_mean_binary(self):
         data = bytes([1, 2, 3, 4, 5, 6, 7, 8, 0x0B, 0x0E, 0x0F, 0x10, 0x11, 0x80, 0x81]) * 50
         self.assertNotIn(b"\0", data)
-        self.assertLess(ct.printable_share(data), 0.95)
-        self.assertIsNone(ct.sniff_encoding(data))
+        self.assertLess(pps_tokens.printable_share(data), 0.95)
+        self.assertIsNone(pps_tokens.sniff_encoding(data))
         write_files(self.root, {"blob.dat": data, "a.txt": "x"})
         self.assertEqual(run_json(self.root)["skipped"]["binary"], 1)
-
-    def test_valid_utf8_wins_over_the_printable_check(self):
-        # A colored terminal log has many ESC bytes but is still text.
-        data = ("\x1b[31mERROR\x1b[0m ok\n" * 100).encode("utf-8")
-        self.assertLess(ct.printable_share(data), 0.95)
-        self.assertEqual(ct.sniff_encoding(data), "utf-8")
 
 
 class WalkTests(WalkTest):
@@ -306,7 +250,7 @@ class WalkTests(WalkTest):
                 raise PermissionError(13, "Permission denied", os.fspath(path))
             return real_scandir(path)
 
-        with mock.patch.object(ct.os, "scandir", fake_scandir):
+        with mock.patch.object(pps_files.os, "scandir", fake_scandir):
             report = run_json(self.root)
         self.assertEqual(report["files_counted"], 1)
         self.assertEqual(report["skipped"]["unreadable"], 1)
@@ -419,24 +363,12 @@ class GitFallbackTests(TempFolderTest):
 
     def test_missing_git_falls_back_to_the_walk(self):
         write_files(self.root, {"a.txt": "hello\n", ".git/HEAD": "ref: refs/heads/main\n"})
-        with mock.patch.object(ct.subprocess, "run", side_effect=FileNotFoundError("git")):
+        with mock.patch.object(pps_files.subprocess, "run",
+                               side_effect=FileNotFoundError("git")):
             report = run_json(self.root)
         self.assertEqual(report["targets"][0]["listing"], "walk")
         self.assertEqual(report["files_counted"], 1)
         self.assertEqual(report["skipped_folders"], {".git": 1})
-
-    def test_git_failure_or_timeout_gives_none(self):
-        failed = subprocess.CompletedProcess([], 128, stdout=b"", stderr=b"")
-        with mock.patch.object(ct.subprocess, "run", return_value=failed):
-            self.assertIsNone(ct.git_ls_files(self.root))
-        timeout = subprocess.TimeoutExpired("git", ct.GIT_TIMEOUT_SECONDS)
-        with mock.patch.object(ct.subprocess, "run", side_effect=timeout):
-            self.assertIsNone(ct.git_ls_files(self.root))
-
-    def test_git_output_is_deduplicated(self):
-        done = subprocess.CompletedProcess([], 0, stdout=b"a.txt\0b.txt\0a.txt\0", stderr=b"")
-        with mock.patch.object(ct.subprocess, "run", return_value=done):
-            self.assertEqual(ct.git_ls_files(self.root), ["a.txt", "b.txt"])
 
 
 class ExcludeTests(WalkTest):
@@ -706,7 +638,7 @@ class ErrorTests(WalkTest):
                 raise PermissionError(13, "Permission denied", os.fspath(file))
             return REAL_OPEN(file, *args, **kwargs)
 
-        with mock.patch.object(ct, "open", fake_open, create=True):
+        with mock.patch.object(pps_tokens, "open", fake_open, create=True):
             code, out, err = run_main(self.root, "--json")
         self.assertEqual(code, 0, err)
         report = json.loads(out)
@@ -715,8 +647,68 @@ class ErrorTests(WalkTest):
         self.assertEqual(report["estimated_tokens"], 4)
 
 
+class BootstrapTests(TempFolderTest):
+    """The block that finds <plugin root>/shared, run as a real script in a temp tree."""
+
+    def copy_script(self, plugin):
+        """Copy count_tokens.py to plugin/skills/token-calc/scripts and return the copy."""
+        scripts = plugin / "skills" / "token-calc" / "scripts"
+        scripts.mkdir(parents=True)
+        copy = scripts / SCRIPT.name
+        shutil.copyfile(SCRIPT, copy)
+        return copy
+
+    def run_python(self, *args):
+        """Run a child Python and return (exit code, stdout, stderr) as text."""
+        result = subprocess.run(
+            [sys.executable, *[str(arg) for arg in args]], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child_env(), timeout=120)
+        return (result.returncode, result.stdout.decode("utf-8", "replace"),
+                result.stderr.decode("utf-8", "replace"))
+
+    def assert_one_error_line(self, code, out, err):
+        self.assertEqual(code, 1, err)
+        self.assertEqual(out, "")
+        self.assertNotIn("Traceback", err)
+        lines = err.splitlines()
+        self.assertEqual(len(lines), 1, err)
+        self.assertTrue(lines[0].startswith("error: shared code not found: "), err)
+        self.assertIn("whole plugin folder", lines[0])
+        return lines[0]
+
+    def test_missing_shared_folder_gives_one_error_line(self):
+        plugin = self.root / "plugin"
+        copy = self.copy_script(plugin)  # no shared folder next to skills/
+        line = self.assert_one_error_line(*self.run_python(copy, self.root))
+        self.assertIn(str(plugin.resolve() / "shared" / "pps_shared"), line)
+
+    def test_too_short_path_gives_one_error_line(self):
+        # Run the script's code as if it were saved at the top of the drive, where
+        # there are not three folders above its folder.
+        runner = ("import sys\n"
+                  "source = open(sys.argv[1], encoding='utf-8').read()\n"
+                  "fake = '/count_tokens.py'\n"
+                  "names = {'__name__': '__main__', '__file__': fake}\n"
+                  "exec(compile(source, fake, 'exec'), names)\n")
+        line = self.assert_one_error_line(*self.run_python("-c", runner, SCRIPT, self.root))
+        self.assertIn("pps_shared", line)
+
+    def test_running_the_script_writes_no_pycache(self):
+        plugin = self.root / "plugin"
+        copy = self.copy_script(plugin)
+        shutil.copytree(SHARED, plugin / "shared",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        write_files(self.root / "data", {"a.txt": "hello world\n"})
+        self.assertEqual(list(self.root.rglob("__pycache__")), [])
+        # --all always walks the folder, so git plays no part here.
+        code, out, err = self.run_python(copy, self.root / "data", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.startswith("Estimated tokens: 4"), out)
+        self.assertEqual(list(self.root.rglob("__pycache__")), [])
+
+
 class CodeTests(unittest.TestCase):
-    """Rules for the script itself."""
+    """Rules for the script itself. shared/tests checks the shared modules."""
 
     @classmethod
     def setUpClass(cls):
@@ -734,13 +726,23 @@ class CodeTests(unittest.TestCase):
                 imported.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported.add(node.module.split(".")[0])
-        self.assertEqual(imported - set(sys.stdlib_module_names), set())
+        self.assertIn("pps_shared", imported)
+        self.assertEqual(imported - set(sys.stdlib_module_names) - {"pps_shared"}, set())
 
     def test_usage_docstring_and_constants(self):
         self.assertIn("Usage:", ct.__doc__)
-        self.assertIn("Last reviewed: 2026-11-26", self.source)
         self.assertEqual(ct.CHARS_PER_TOKEN, 3.0)
         self.assertEqual(ct.NON_ASCII_CHARS_PER_TOKEN, 1.5)
+
+    def test_token_ratios_come_from_the_shared_code(self):
+        # The ratios and their "Last reviewed" date live in pps_shared/tokens.py only.
+        assigned = {node.id for node in ast.walk(ast.parse(self.source))
+                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+        self.assertNotIn("CHARS_PER_TOKEN", assigned)
+        self.assertNotIn("NON_ASCII_CHARS_PER_TOKEN", assigned)
+        self.assertNotIn("Last reviewed", self.source)
+        self.assertIs(ct.CHARS_PER_TOKEN, pps_tokens.CHARS_PER_TOKEN)
+        self.assertIs(ct.NON_ASCII_CHARS_PER_TOKEN, pps_tokens.NON_ASCII_CHARS_PER_TOKEN)
 
     def test_no_em_dashes(self):
         self.assertNotIn(chr(0x2014), self.source)  # the em dash character
