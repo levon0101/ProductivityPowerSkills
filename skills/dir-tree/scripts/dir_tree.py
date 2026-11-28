@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
-"""Print a short map of a folder: its folders, files, key files and token estimates.
+"""Print a short map of a folder: its folders, files, file counts and key files.
 
 Usage:
-    python dir_tree.py [PATH] [-L N] [-d] [-a] [--max-lines N]
+    python dir_tree.py [PATH] [-L N] [-d] [-a] [--max-lines N] [--tokens]
 
 Examples:
     python dir_tree.py                   # the current folder
     python dir_tree.py src -L 2          # src, two levels deep
     python dir_tree.py . -d              # folders only
     python dir_tree.py . --max-lines 0   # no line budget
+    python dir_tree.py . --tokens        # with estimated tokens
 
-Each line is a folder with its file count and estimated tokens, or a file with
-its tokens. A folder that holds only one folder or only one file is joined
-with it on one line, for example "docs/guide.md ~200". To keep the map under
-the line budget (default 200 lines), big folders are folded: they show their
-totals but not their content. Markers point at key files and folders:
-[entry], [config], [docs] and [tests].
+Each line is a folder with its file count, or a file. A folder that holds
+only one folder or only one file is joined with it on one line, for example
+"docs/guide.md". To keep the map under the line budget (default 200 lines),
+big folders are folded: they show their totals but not their content.
+Markers point at key files and folders: [entry], [config], [docs] and
+[tests].
+
+--tokens adds estimated tokens to each line, for example "docs/guide.md ~200".
+It reads every listed file in full, so it is slower on big folders. Without
+it, only the first bytes of each file are read, to tell text from binary.
 
 Finding files: inside a git work tree the list comes from "git ls-files", so
 .gitignore is respected. Otherwise the folder is walked and junk folders such
@@ -52,7 +57,7 @@ sys.path.insert(0, str(_SHARED))
 
 from pps_shared.console import use_utf8_console  # noqa: E402  (needs the path set above)
 from pps_shared.files import LISTING_LABELS, extension_of, list_folder  # noqa: E402
-from pps_shared.tokens import CHARS_PER_TOKEN, check_file  # noqa: E402
+from pps_shared.tokens import CHARS_PER_TOKEN, check_file, file_kind  # noqa: E402
 
 DEFAULT_MAX_LINES = 200   # line budget for the tree; the notes after it do not count
 MAX_FOLDER_ENTRIES = 40   # a folder with more lines than this stays folded (not with --max-lines 0)
@@ -83,10 +88,11 @@ MARKER_ORDER = ("entry", "config", "docs", "tests")   # order on a line
 
 HELP_EPILOG = """\
 output:
-  A folder line is "name/ (N files, ~T)" and a file line is "name ~T", where
-  T is the estimated tokens. A folder with only one folder or one file inside
-  is joined with it on one line. A folded folder shows its totals only; run
-  the script on that folder to see inside it. Markers: [entry] entry point,
+  A folder line is "name/ (N files)" and a file line is "name". With
+  --tokens, they are "name/ (N files, ~T)" and "name ~T", where T is the
+  estimated tokens. A folder with only one folder or one file inside is
+  joined with it on one line. A folded folder shows its totals only; run the
+  script on that folder to see inside it. Markers: [entry] entry point,
   [config] project or build file, [docs] docs, [tests] test folder.
 
 finding files:
@@ -117,7 +123,7 @@ class FileNode:
     """A listed file."""
 
     name: str
-    tokens: int
+    tokens: int           # estimated tokens; 0 without --tokens
     binary: bool = False
 
 
@@ -129,7 +135,7 @@ class FolderNode:
     folders: Dict[str, "FolderNode"] = field(default_factory=dict)
     files: List[FileNode] = field(default_factory=list)
     file_count: int = 0   # listed files below this folder, at any depth
-    tokens: int = 0       # their estimated tokens
+    tokens: int = 0       # their estimated tokens; 0 without --tokens
 
 
 @dataclass
@@ -162,15 +168,17 @@ class Plan:
 
     folder_rows: List[Row]      # root folder lines that are shown
     file_rows: List[Row]        # root file lines that are shown
-    folder_summary: str = ""    # "+N more folders (...)" for root folders not shown
-    file_summary: str = ""      # "+N more files (...)" for root files not shown
+    # Root lines that are not shown but summed up on one "+N more folders" or
+    # "+N more files" line. Empty when there is no such line.
+    more_folders: List[Row] = field(default_factory=list)
+    more_files: List[Row] = field(default_factory=list)
     summed_up: bool = False     # some root lines are not shown
     folded: bool = False        # some folder is shown folded
 
     def line_count(self) -> int:
         """Lines below the root line, not counting the content of open folders."""
         return (len(self.folder_rows) + len(self.file_rows)
-                + bool(self.folder_summary) + bool(self.file_summary))
+                + bool(self.more_folders) + bool(self.more_files))
 
 
 # ---------------------------------------------------------------------------
@@ -202,7 +210,8 @@ def build_parser() -> argparse.ArgumentParser:
     """Create the command line parser."""
     parser = argparse.ArgumentParser(
         prog="dir_tree.py",
-        description="Print a short map of a folder: folders, files, key files and tokens.",
+        description="Print a short map of a folder: folders, files, file counts and key files.\n"
+                    "With --tokens, also estimated tokens.",
         epilog=HELP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -219,6 +228,9 @@ def build_parser() -> argparse.ArgumentParser:
                         metavar="N",
                         help="line budget for the tree; big folders are folded to stay within "
                              "it; 0 means no limit (default: %(default)s)")
+    parser.add_argument("--tokens", action="store_true",
+                        help="add estimated tokens to each folder and file line; this reads "
+                             "every listed file in full, so it is slower on big folders")
     return parser
 
 
@@ -252,15 +264,23 @@ def add_file(root: FolderNode, rel: str, item: FileNode) -> None:
     folder.files.append(item)
 
 
-def scan_folder(path: Path, scan_all: bool, chars_per_token: float) -> Scan:
-    """List the files of a folder and build the tree of the files that are listed."""
+def scan_folder(path: Path, scan_all: bool, with_tokens: bool, chars_per_token: float) -> Scan:
+    """List the files of a folder and build the tree of the files that are listed.
+
+    With with_tokens, every file is read in full for its estimated tokens.
+    Without it, only the first bytes of a file are read, to tell text from
+    binary, and every token count is 0.
+    """
     listing = list_folder(path, scan_all)
     scan = Scan(FolderNode(path.name), listing.method, unreadable=listing.unreadable,
                 skipped_folders=dict(listing.skipped_folders))
     for entry in listing.entries:
         name = entry.rel.rsplit("/", 1)[-1]
-        status, tokens, _ = check_file(entry.path, entry.rel, extension_of(name), (),
-                                       chars_per_token)
+        if with_tokens:
+            status, tokens, _ = check_file(entry.path, entry.rel, extension_of(name), (),
+                                           chars_per_token)
+        else:
+            status, tokens = file_kind(entry.path, extension_of(name)), 0
         if status == "text" or (status == "binary" and scan_all):
             add_file(scan.root, entry.rel, FileNode(name, tokens, status == "binary"))
         elif status == "binary":
@@ -344,10 +364,10 @@ def plan_root(root: FolderNode, dirs_only: bool, max_lines: int) -> Plan:
                 summed_up=bool(hidden_folders or hidden_files))
     room = max_lines - 1 - plan.line_count()
     if hidden_folders and room > 0:   # room is short only with a budget under 3 lines
-        plan.folder_summary = more_folders_text(hidden_folders)
+        plan.more_folders = hidden_folders
         room -= 1
     if hidden_files and room > 0:
-        plan.file_summary = more_files_text(hidden_files)
+        plan.more_files = hidden_files
     return plan
 
 
@@ -431,59 +451,68 @@ def root_label(path: PurePath) -> str:
     return text if text.endswith("/") else text + "/"
 
 
-def root_text(label: str, root: FolderNode) -> str:
-    """The first line: the root folder with its totals."""
-    return (f"{label} ({plural(root.file_count, 'file')}, ~{short_number(root.tokens)} tokens)"
-            + marker_text([root.name], False))
+def root_text(label: str, root: FolderNode, tokens: bool) -> str:
+    """The first line: the root folder with its file count, and with `tokens` its tokens."""
+    total = f", ~{short_number(root.tokens)} tokens" if tokens else ""
+    return f"{label} ({plural(root.file_count, 'file')}{total})" + marker_text([root.name], False)
 
 
-def row_text(row: Row) -> str:
-    """One folder or file line, without the indent."""
+def row_text(row: Row, tokens: bool) -> str:
+    """One folder or file line, without the indent. Token numbers only with `tokens`."""
     path = "/".join(display_name(name) for name in row.names)
     if row.file is not None:
-        size = "[binary]" if row.file.binary else f"~{short_number(row.tokens)}"
-        return f"{path} {size}" + marker_text(row.names, True)
+        if row.file.binary:
+            path += " [binary]"
+        elif tokens:
+            path += f" ~{short_number(row.tokens)}"
+        return path + marker_text(row.names, True)
+    total = f", ~{short_number(row.tokens)}" if tokens else ""
     folded = ", folded" if row.folded else ""
-    return (f"{path}/ ({plural(row.files, 'file')}, ~{short_number(row.tokens)}{folded})"
+    return (f"{path}/ ({plural(row.files, 'file')}{total}{folded})"
             + marker_text(row.names, False))
 
 
-def more_folders_text(rows: Sequence[Row]) -> str:
+def more_folders_text(rows: Sequence[Row], tokens: bool) -> str:
     """The summary line for root folder lines that are not shown."""
     files = sum(row.files for row in rows)
-    tokens = sum(row.tokens for row in rows)
-    return f"+{plural(len(rows), 'more folder')} ({plural(files, 'file')}, ~{short_number(tokens)})"
+    total = f", ~{short_number(sum(row.tokens for row in rows))}" if tokens else ""
+    return f"+{plural(len(rows), 'more folder')} ({plural(files, 'file')}{total})"
 
 
-def more_files_text(rows: Sequence[Row]) -> str:
+def more_files_text(rows: Sequence[Row], tokens: bool) -> str:
     """The summary line for root file lines that are not shown."""
-    tokens = sum(row.tokens for row in rows)
-    return f"+{plural(len(rows), 'more file')} (~{short_number(tokens)})"
+    text = f"+{plural(len(rows), 'more file')}"
+    if tokens:
+        text += f" (~{short_number(sum(row.tokens for row in rows))})"
+    return text
 
 
-def row_lines(row: Row, depth: int) -> List[str]:
+def row_lines(row: Row, depth: int, tokens: bool) -> List[str]:
     """A line and, when its folder is open, every line below it."""
     lines = []
     stack = [(row, depth)]
     while stack:
         row, depth = stack.pop()
-        lines.append(INDENT * depth + row_text(row))
+        lines.append(INDENT * depth + row_text(row, tokens))
         if row.children:
             stack.extend((child, depth + 1) for child in reversed(row.children))
     return lines
 
 
-def render_tree(label: str, root: FolderNode, plan: Plan) -> List[str]:
-    """All tree lines: the root line, then the root's lines with open folders below them."""
-    lines = [root_text(label, root)]
+def render_tree(label: str, root: FolderNode, plan: Plan, tokens: bool) -> List[str]:
+    """All tree lines: the root line, then the root's lines with open folders below them.
+
+    The plan decides which lines appear; `tokens` only adds the token numbers.
+    """
+    lines = [root_text(label, root, tokens)]
     for row in plan.folder_rows:
-        lines += row_lines(row, 1)
-    if plan.folder_summary:
-        lines.append(INDENT + plan.folder_summary)
+        lines += row_lines(row, 1, tokens)
+    if plan.more_folders:
+        lines.append(INDENT + more_folders_text(plan.more_folders, tokens))
     for row in plan.file_rows:
-        lines += row_lines(row, 1)
-    if plan.file_summary:
-        lines.append(INDENT + plan.file_summary)
+        lines += row_lines(row, 1, tokens)
+    if plan.more_files:
+        lines.append(INDENT + more_files_text(plan.more_files, tokens))
     return lines
 
 
@@ -509,11 +538,14 @@ def hint_text(plan: Plan) -> str:
     return ""
 
 
-def note_lines(scan: Scan, plan: Plan) -> List[str]:
+def note_lines(scan: Scan, plan: Plan, tokens: bool) -> List[str]:
     """The notes after the tree: how files were listed, what was left out, hints."""
     label = LISTING_LABELS.get(scan.method, scan.method)
-    lines = [f"Listing: {label}. ~ = estimated tokens "
-             f"(offline, about {CHARS_PER_TOKEN!r} characters per token)."]
+    listing = f"Listing: {label}."
+    if tokens:
+        listing += (f" ~ = estimated tokens (offline, about {CHARS_PER_TOKEN!r} characters "
+                    "per token).")
+    lines = [listing]
     left_out = [f"{count:,} {kind}" for kind, count
                 in (("binary", scan.binary), ("unreadable", scan.unreadable)) if count]
     parts = []
@@ -586,13 +618,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
     path = Path(os.path.abspath(args.path))
     try:
-        scan = scan_folder(path, args.all, CHARS_PER_TOKEN)
+        scan = scan_folder(path, args.all, args.tokens, CHARS_PER_TOKEN)
     except (OSError, OverflowError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     plan = plan_root(scan.root, args.dirs_only, args.max_lines)
     open_folders(plan, args.dirs_only, args.max_lines, args.level)
-    lines = render_tree(root_label(path), scan.root, plan) + [""] + note_lines(scan, plan)
+    lines = (render_tree(root_label(path), scan.root, plan, args.tokens) + [""]
+             + note_lines(scan, plan, args.tokens))
     if not print_report("\n".join(lines)):
         return 1  # the reader closed the pipe early: stop quietly
     return 0

@@ -22,6 +22,7 @@ import sys
 import tempfile
 import unicodedata
 import unittest
+from collections import Counter
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
@@ -52,7 +53,26 @@ DEMO_FILES = {
     "assets/logo.png": b"\x89PNG\r\n\x1a\n",
     "node_modules/x/index.js": "x = 1\n",  # 2
 }
-DEMO_TREE = [
+DEMO_TREE = [   # the default output: file counts, no token numbers
+    "demo/ (7 files)",
+    "  docs/guide.md [docs]",
+    "  src/ (2 files)",
+    "    utils/helpers.py",
+    "    main.py [entry]",
+    "  tests/ (2 files) [tests]",
+    "    test_main.py",
+    "    test_utils.py",
+    "  package.json [config]",
+    "  README.md [docs]",
+]
+DEMO_TREE_ALL = [
+    "demo/ (9 files)",
+    "  assets/logo.png [binary]",
+    "  docs/guide.md [docs]",
+    "  node_modules/x/index.js [entry]",
+    *DEMO_TREE[2:],
+]
+DEMO_TREE_TOKENS = [   # with --tokens
     "demo/ (7 files, ~990 tokens)",
     "  docs/guide.md ~200 [docs]",
     "  src/ (2 files, ~500)",
@@ -64,14 +84,24 @@ DEMO_TREE = [
     "  package.json ~40 [config]",
     "  README.md ~100 [docs]",
 ]
-DEMO_TREE_ALL = [
+DEMO_TREE_ALL_TOKENS = [
     "demo/ (9 files, ~992 tokens)",
     "  assets/logo.png [binary]",
     "  docs/guide.md ~200 [docs]",
     "  node_modules/x/index.js ~2 [entry]",
-    *DEMO_TREE[2:],
+    *DEMO_TREE_TOKENS[2:],
 ]
 LISTING_NOTE = "~ = estimated tokens (offline, about 3.0 characters per token)."
+
+# The token parts of a line, in the order the project manager's sed script
+# removes them. Each rule is used at most once per line, as in sed without "g".
+TOKEN_PARTS = (
+    (re.compile(r" ~ = estimated tokens \(offline, about [\d.]+ characters per token\)\.$"), ""),
+    (re.compile(r", ~[\d.]+[kM]? tokens\)"), ")"),
+    (re.compile(r" \(~[\d.]+[kM]?\)$"), ""),
+    (re.compile(r", ~[\d.]+[kM]?(, folded)?\)"), r"\1)"),
+    (re.compile(r" ~[\d.]+[kM]?( \[|$)"), r"\1"),
+)
 
 # Merging: a folder chain, folders with one file, a folder with a file and a subfolder.
 MERGE_TOKENS = {
@@ -116,11 +146,18 @@ def tree_of(name, files):
     return root
 
 
-def show(root, dirs_only=False, max_lines=dt.DEFAULT_MAX_LINES, level=None):
-    """Plan and render an in-memory tree. Returns (tree lines, plan)."""
+def show(root, dirs_only=False, max_lines=dt.DEFAULT_MAX_LINES, level=None, tokens=False):
+    """Plan and render an in-memory tree. tokens=True is --tokens. Returns (tree lines, plan)."""
     plan = dt.plan_root(root, dirs_only, max_lines)
     dt.open_folders(plan, dirs_only, max_lines, level)
-    return dt.render_tree(dt.root_label(PurePosixPath(root.name)), root, plan), plan
+    return dt.render_tree(dt.root_label(PurePosixPath(root.name)), root, plan, tokens), plan
+
+
+def without_tokens(line):
+    """The line with its token parts removed, as the project manager's sed script does."""
+    for pattern, replacement in TOKEN_PARTS:
+        line = pattern.sub(replacement, line, count=1)
+    return line
 
 
 def ones(prefix, count):
@@ -187,6 +224,27 @@ class ClosedPipe(io.StringIO):
         super().flush()
 
 
+class CountingFile:
+    """An open file that adds the bytes each read() returns to counts[key]."""
+
+    def __init__(self, stream, counts, key):
+        self.stream, self.counts, self.key = stream, counts, key
+
+    def read(self, size=-1):
+        data = self.stream.read(size)
+        self.counts[self.key] += len(data)
+        return data
+
+    def seek(self, *args):
+        return self.stream.seek(*args)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.stream.close()
+
+
 class TempFolderTest(unittest.TestCase):
     """Gives each test an empty temp folder in self.root."""
 
@@ -241,38 +299,152 @@ class ShortNumberTests(unittest.TestCase):
                 self.assertEqual(dt.short_number(count), text)
 
 
-class LineFormatTests(WalkTest):
-    """Each kind of line, from real files."""
+class DefaultOutputTests(WalkTest):
+    """Without --tokens: file counts only, and no token numbers anywhere."""
 
-    def test_demo_project_default_output(self):
+    def test_demo_project(self):
         tree, notes = self.tree(self.demo())
         self.assertEqual(tree, DEMO_TREE)
+        self.assertEqual(notes, [
+            "Listing: folder walk.",
+            "Not listed: 1 binary. Folders not scanned: node_modules (1).",
+        ])
+
+    def test_all_shows_binary_files(self):
+        tree, notes = self.tree(self.demo(), "-a")
+        self.assertEqual(tree, DEMO_TREE_ALL)
+        self.assertEqual(notes, ["Listing: all files, no filters."])
+
+    def test_dirs_only(self):
+        tree, _ = self.tree(self.demo(), "-d")
+        self.assertEqual(tree, [
+            "demo/ (7 files)",
+            "  docs/ (1 file) [docs]",
+            "  src/ (2 files)",
+            "    utils/ (1 file)",
+            "  tests/ (2 files) [tests]",
+        ])
+
+    def test_one_file_and_empty_folder(self):
+        write_files(self.root / "one", {"a.txt": "x" * 30})
+        tree, _ = self.tree(self.root / "one")
+        self.assertEqual(tree, ["one/ (1 file)", "  a.txt"])
+        (self.root / "empty").mkdir()
+        tree, notes = self.tree(self.root / "empty")
+        self.assertEqual(tree, ["empty/ (0 files)"])
+        self.assertEqual(notes, ["Listing: folder walk."])
+
+    def test_folded_folder_and_more_lines(self):
+        files = {**ones("big/", 41), **ones("", 300)}
+        write_files(self.root / "proj", {rel: "abc" for rel in files})
+        tree, notes = self.tree(self.root / "proj")
+        self.assertEqual(tree[1], "  big/ (41 files, folded)")
+        self.assertEqual(tree[-1], "  +103 more files")
+        self.assertEqual(len(tree), dt.DEFAULT_MAX_LINES)
+        self.assertEqual(notes[0], "Listing: folder walk.")
+
+    def test_more_folders_and_more_files(self):
+        files = {f"d{index:03d}/{name}": 1 for index in range(250) for name in ("x", "y")}
+        files.update(ones("", 3))
+        lines, _ = show(tree_of("root", files))
+        self.assertEqual(lines[0], "root/ (503 files)")
+        self.assertEqual(lines[197], "  d196/ (2 files, folded)")
+        self.assertEqual(lines[-2], "  +53 more folders (106 files)")
+        self.assertEqual(lines[-1], "  +3 more files")
+
+
+class SameLinesTests(WalkTest):
+    """With and without --tokens, the same lines in the same order; only token parts differ."""
+
+    def test_only_the_token_parts_differ(self):
+        demo = self.demo()
+        write_files(demo, {rel: "abc" for rel in ones("big/", 41)})
+        for options in ([], ["-a"], ["-d"], ["-L", "1"], ["--max-lines", "0"],
+                        ["--max-lines", "3"], ["--max-lines", "6"]):
+            with self.subTest(options=options):
+                code, plain, _ = run_main(demo, *options)
+                tokens_code, with_tokens, _ = run_main(demo, *options, "--tokens")
+                self.assertEqual((code, tokens_code), (0, 0))
+                self.assertNotIn("~", plain)
+                self.assertIn("~", with_tokens)
+                self.assertEqual([without_tokens(line) for line in with_tokens.splitlines()],
+                                 plain.splitlines())
+
+    def test_in_memory_trees(self):
+        files = {f"d{index:03d}/{name}": 7 for index in range(250) for name in ("x", "y")}
+        files.update({**ones("", 3), "z/logo.png": None, "z/a/b/c.txt": 1234})
+        for max_lines in (0, 3, 200):
+            with self.subTest(max_lines=max_lines):
+                plain, _ = show(tree_of("root", files), max_lines=max_lines)
+                with_tokens, _ = show(tree_of("root", files), max_lines=max_lines, tokens=True)
+                self.assertEqual([without_tokens(line) for line in with_tokens], plain)
+
+
+class ReadTests(WalkTest):
+    """Without --tokens, no file is read past its first SNIFF_BYTES bytes."""
+
+    def test_default_mode_reads_only_the_first_bytes(self):
+        demo = self.demo()
+        write_files(demo, {"src/big.py": "x = 1\n" * 20000})   # 120,000 bytes
+        opened, read = [], Counter()
+
+        def counting_open(file, *args, **kwargs):
+            name = os.path.basename(os.fspath(file))
+            opened.append(name)
+            return CountingFile(REAL_OPEN(file, *args, **kwargs), read, name)
+
+        def read_in_full(*args, **kwargs):
+            raise AssertionError("a file was read in full")
+
+        with mock.patch.object(pps_tokens, "open", counting_open, create=True):
+            with mock.patch.object(dt, "check_file", read_in_full), \
+                    mock.patch.object(pps_tokens, "measure_file", read_in_full):
+                tree, _ = self.tree(demo)
+            self.assertIn("    big.py", tree)
+            # Each text file is opened once; logo.png has a binary extension, so it is not.
+            self.assertEqual(sorted(opened), sorted([
+                "README.md", "big.py", "guide.md", "helpers.py", "main.py", "package.json",
+                "test_main.py", "test_utils.py"]))
+            self.assertEqual(read["big.py"], pps_tokens.SNIFF_BYTES)
+            self.assertLessEqual(max(read.values()), pps_tokens.SNIFF_BYTES)
+            # With --tokens the same counter sees big.py read in full.
+            read.clear()
+            self.tree(demo, "--tokens")
+        self.assertEqual(read["big.py"], pps_tokens.SNIFF_BYTES + 120000)
+
+
+class LineFormatTests(WalkTest):
+    """Each kind of line with --tokens, from real files."""
+
+    def test_demo_project_with_tokens(self):
+        tree, notes = self.tree(self.demo(), "--tokens")
+        self.assertEqual(tree, DEMO_TREE_TOKENS)
         self.assertEqual(notes, [
             f"Listing: folder walk. {LISTING_NOTE}",
             "Not listed: 1 binary. Folders not scanned: node_modules (1).",
         ])
 
     def test_demo_project_with_all(self):
-        tree, notes = self.tree(self.demo(), "-a")
-        self.assertEqual(tree, DEMO_TREE_ALL)
+        tree, notes = self.tree(self.demo(), "-a", "--tokens")
+        self.assertEqual(tree, DEMO_TREE_ALL_TOKENS)
         self.assertEqual(notes, [f"Listing: all files, no filters. {LISTING_NOTE}"])
         self.git_mock.assert_not_called()
 
     def test_one_file_is_singular(self):
         write_files(self.root / "one", {"a.txt": "x" * 30})
-        tree, _ = self.tree(self.root / "one")
+        tree, _ = self.tree(self.root / "one", "--tokens")
         self.assertEqual(tree, ["one/ (1 file, ~10 tokens)", "  a.txt ~10"])
 
     def test_empty_folder(self):
         (self.root / "empty").mkdir()
-        tree, notes = self.tree(self.root / "empty")
+        tree, notes = self.tree(self.root / "empty", "--tokens")
         self.assertEqual(tree, ["empty/ (0 files, ~0 tokens)"])
         self.assertEqual(len(notes), 1)
 
     def test_folded_and_more_lines(self):
         files = {**ones("big/", 41), **ones("", 300)}
         write_files(self.root / "proj", {rel: "abc" for rel in files})
-        tree, notes = self.tree(self.root / "proj")
+        tree, notes = self.tree(self.root / "proj", "--tokens")
         self.assertEqual(tree[1], "  big/ (41 files, ~41, folded)")
         self.assertEqual(tree[-1], "  +103 more files (~103)")
         self.assertEqual(len(tree), dt.DEFAULT_MAX_LINES)
@@ -285,7 +457,7 @@ class LineFormatTests(WalkTest):
 
     def test_control_characters_in_names_do_not_break_lines(self):
         root = tree_of("proj", {"bad\nname.txt": 1, "ok.txt": 1})
-        lines, _ = show(root)
+        lines, _ = show(root, tokens=True)
         self.assertEqual(lines, ["proj/ (2 files, ~2 tokens)", "  bad?name.txt ~1", "  ok.txt ~1"])
 
 
@@ -297,7 +469,7 @@ class OrderTests(WalkTest):
             "Zeta.txt": "x", "alpha.txt": "x", "beta/x.txt": "x",
             "Gamma/y.txt": "x", "Gamma/z.txt": "x",
         })
-        tree, _ = self.tree(self.root / "proj")
+        tree, _ = self.tree(self.root / "proj", "--tokens")
         self.assertEqual(tree, [
             "proj/ (5 files, ~5 tokens)",
             "  beta/x.txt ~1",
@@ -311,7 +483,7 @@ class OrderTests(WalkTest):
     def test_ties_are_sorted_by_the_exact_name(self):
         # Names that differ only in case cannot share a folder on Windows, so in memory.
         root = tree_of("proj", {"a.txt": 1, "A.txt": 2, "b/x": 1, "B/y": 1})
-        lines, _ = show(root)
+        lines, _ = show(root, tokens=True)
         self.assertEqual(lines, [
             "proj/ (4 files, ~5 tokens)", "  B/y ~1", "  b/x ~1", "  A.txt ~2", "  a.txt ~1"])
         self.assertLess(dt.name_key("A"), dt.name_key("a"))
@@ -321,7 +493,7 @@ class MergeTests(unittest.TestCase):
     """Joining a folder with its only folder or its only file."""
 
     def test_chains_and_one_file_folders(self):
-        lines, _ = show(tree_of("proj", MERGE_TOKENS))
+        lines, _ = show(tree_of("proj", MERGE_TOKENS), tokens=True)
         self.assertEqual(lines, [
             "proj/ (6 files, ~3.4k tokens)",
             "  .claude/agents/ (2 files, ~1.8k)",
@@ -335,19 +507,20 @@ class MergeTests(unittest.TestCase):
         ])
 
     def test_folder_with_a_file_and_a_subfolder_is_not_merged(self):
-        lines, _ = show(tree_of("proj", {"src/main.py": 1, "src/lib/a.py": 1, "x.txt": 1}))
+        root = tree_of("proj", {"src/main.py": 1, "src/lib/a.py": 1, "x.txt": 1})
+        lines, _ = show(root, tokens=True)
         self.assertIn("  src/ (2 files, ~2)", lines)
         self.assertIn("    lib/a.py ~1", lines)
 
     def test_root_is_never_merged(self):
-        lines, _ = show(tree_of("solo", {"inner/x.txt": 4}))
+        lines, _ = show(tree_of("solo", {"inner/x.txt": 4}), tokens=True)
         self.assertEqual(lines, ["solo/ (1 file, ~4 tokens)", "  inner/x.txt ~4"])
-        lines, _ = show(tree_of("solo", {"inner/x.txt": 1, "inner/y.txt": 1}))
+        lines, _ = show(tree_of("solo", {"inner/x.txt": 1, "inner/y.txt": 1}), tokens=True)
         self.assertEqual(lines, ["solo/ (2 files, ~2 tokens)", "  inner/ (2 files, ~2)",
                                  "    x.txt ~1", "    y.txt ~1"])
 
     def test_dirs_only_keeps_a_one_file_folder_as_a_folder_line(self):
-        lines, _ = show(tree_of("proj", MERGE_TOKENS), dirs_only=True)
+        lines, _ = show(tree_of("proj", MERGE_TOKENS), dirs_only=True, tokens=True)
         self.assertEqual(lines, [
             "proj/ (6 files, ~3.4k tokens)",
             "  .claude/agents/ (2 files, ~1.8k)",
@@ -366,7 +539,7 @@ class BudgetTests(unittest.TestCase):
         # Depth-first would open A and A1 and fold B; last-in-first-out would open C first.
         root = tree_of("root", {"A/A1/f1": 1, "A/A1/f2": 1, "A/a.txt": 1,
                                 "B/b1": 1, "B/b2": 1, "B/b3": 1, "C/c1": 1, "C/c2": 1})
-        lines, _ = show(root, max_lines=9)
+        lines, _ = show(root, max_lines=9, tokens=True)
         self.assertEqual(lines, [
             "root/ (8 files, ~8 tokens)",
             "  A/ (3 files, ~3)",
@@ -381,7 +554,7 @@ class BudgetTests(unittest.TestCase):
 
     def test_folder_that_does_not_fit_is_folded_and_a_later_one_opens(self):
         root = tree_of("root", {**ones("A/", 10), **ones("B/", 2)})
-        lines, _ = show(root, max_lines=8)
+        lines, _ = show(root, max_lines=8, tokens=True)
         self.assertEqual(lines, [
             "root/ (12 files, ~12 tokens)",
             "  A/ (10 files, ~10, folded)",
@@ -392,7 +565,7 @@ class BudgetTests(unittest.TestCase):
 
     def test_41_entries_fold_and_40_entries_open(self):
         root = tree_of("root", {**ones("big/", 41), **ones("ok/", 40)})
-        lines, plan = show(root)
+        lines, plan = show(root, tokens=True)
         self.assertEqual(lines[1], "  big/ (41 files, ~41, folded)")
         self.assertEqual(lines[2], "  ok/ (40 files, ~40)")
         self.assertEqual(len(lines), 43)
@@ -408,7 +581,7 @@ class BudgetTests(unittest.TestCase):
         self.assertFalse(plan.folded or plan.summed_up)
 
     def test_root_with_300_files_stays_within_the_budget(self):
-        lines, plan = show(tree_of("root", ones("", 300)))
+        lines, plan = show(tree_of("root", ones("", 300)), tokens=True)
         self.assertEqual(len(lines), 200)
         self.assertEqual(lines[198], "  f197.txt ~1")
         self.assertEqual(lines[-1], "  +102 more files (~102)")
@@ -417,7 +590,7 @@ class BudgetTests(unittest.TestCase):
     def test_root_with_too_many_folders_sums_up_folders_and_files(self):
         files = {f"d{index:03d}/{name}": 1 for index in range(250) for name in ("x", "y")}
         files.update(ones("", 3))
-        lines, plan = show(tree_of("root", files))
+        lines, plan = show(tree_of("root", files), tokens=True)
         self.assertEqual(len(lines), 200)
         self.assertEqual(lines[197], "  d196/ (2 files, ~2, folded)")
         self.assertEqual(lines[-2], "  +53 more folders (106 files, ~106)")
@@ -435,7 +608,7 @@ class BudgetTests(unittest.TestCase):
         files = {**ones("A/", 2), **ones("B/", 2), **ones("C/", 2), **ones("", 3)}
         for max_lines in range(1, 8):
             with self.subTest(max_lines=max_lines):
-                lines, _ = show(tree_of("root", files), max_lines=max_lines)
+                lines, _ = show(tree_of("root", files), max_lines=max_lines, tokens=True)
                 self.assertLessEqual(len(lines), max_lines)
                 self.assertEqual(lines[0], "root/ (9 files, ~9 tokens)")
 
@@ -453,7 +626,7 @@ class LevelTests(WalkTest):
     def test_level_1_folds_every_root_folder(self):
         write_files(self.root / "proj", {"A/x": "x", "A/y": "x", "B/sub/p": "x",
                                          "B/sub/q": "x", "B/r": "x", "z": "x"})
-        tree, notes = self.tree(self.root / "proj", "-L", "1")
+        tree, notes = self.tree(self.root / "proj", "-L", "1", "--tokens")
         self.assertEqual(tree, [
             "proj/ (6 files, ~6 tokens)",
             "  A/ (2 files, ~2, folded)",
@@ -464,15 +637,15 @@ class LevelTests(WalkTest):
 
     def test_merged_line_counts_as_one_level(self):
         root = tree_of("root", {"a/b/c/x.txt": 1, "a/b/c/y.txt": 1})
-        lines, _ = show(root, level=1)
+        lines, _ = show(root, level=1, tokens=True)
         self.assertEqual(lines, ["root/ (2 files, ~2 tokens)", "  a/b/c/ (2 files, ~2, folded)"])
-        lines, _ = show(root, level=2)
+        lines, _ = show(root, level=2, tokens=True)
         self.assertEqual(lines, ["root/ (2 files, ~2 tokens)", "  a/b/c/ (2 files, ~2)",
                                  "    x.txt ~1", "    y.txt ~1"])
 
     def test_folders_at_the_last_level_fold(self):
         root = tree_of("root", {"a/b/c/d/x": 1, "a/b/c/d/y": 1, "a/b/c/e": 1})
-        lines, _ = show(root, level=2)
+        lines, _ = show(root, level=2, tokens=True)
         self.assertEqual(lines, ["root/ (3 files, ~3 tokens)", "  a/b/c/ (3 files, ~3)",
                                  "    d/ (2 files, ~2, folded)", "    e ~1"])
 
@@ -482,8 +655,8 @@ class DirsOnlyTests(WalkTest):
 
     def test_no_file_lines_and_the_same_counts(self):
         demo = self.demo()
-        default_tree, _ = self.tree(demo)
-        tree, _ = self.tree(demo, "-d")
+        default_tree, _ = self.tree(demo, "--tokens")
+        tree, _ = self.tree(demo, "-d", "--tokens")
         self.assertEqual(tree, [
             "demo/ (7 files, ~990 tokens)",
             "  docs/ (1 file, ~200) [docs]",
@@ -497,10 +670,10 @@ class DirsOnlyTests(WalkTest):
 
     def test_leaf_folders_are_not_marked_folded(self):
         root = tree_of("root", {"A/x": 1, "A/y": 1, "B/s1/p": 1, "B/s2/q": 1})
-        lines, plan = show(root, dirs_only=True, max_lines=3)
+        lines, plan = show(root, dirs_only=True, max_lines=3, tokens=True)
         self.assertEqual(lines, ["root/ (4 files, ~4 tokens)", "  A/ (2 files, ~2)",
                                  "  B/ (2 files, ~2, folded)"])
-        lines, _ = show(root, dirs_only=True, level=1)
+        lines, _ = show(root, dirs_only=True, level=1, tokens=True)
         self.assertEqual(lines[1], "  A/ (2 files, ~2)")
         self.assertEqual(lines[2], "  B/ (2 files, ~2, folded)")
 
@@ -510,8 +683,8 @@ class ListingTests(WalkTest):
 
     def test_binary_files_and_junk_folders_only_with_all(self):
         demo = self.demo()
-        default_tree, default_notes = self.tree(demo)
-        all_tree, all_notes = self.tree(demo, "-a")
+        default_tree, default_notes = self.tree(demo, "--tokens")
+        all_tree, all_notes = self.tree(demo, "-a", "--tokens")
         self.assertFalse(any("logo.png" in line or "node_modules" in line
                              for line in default_tree))
         self.assertIn("Not listed: 1 binary. Folders not scanned: node_modules (1).",
@@ -522,7 +695,7 @@ class ListingTests(WalkTest):
 
     def test_all_still_skips_version_control_folders(self):
         write_files(self.root / "proj", {"a.txt": "x", ".git/config": "[core]\n"})
-        tree, notes = self.tree(self.root / "proj", "-a")
+        tree, notes = self.tree(self.root / "proj", "-a", "--tokens")
         self.assertEqual(tree, ["proj/ (1 file, ~1 tokens)", "  a.txt ~1"])
         self.assertIn("Folders not scanned: .git (1).", notes)
 
@@ -530,10 +703,10 @@ class ListingTests(WalkTest):
         write_files(self.root / "proj", {"a.txt": "x", "images/a.png": b"\x89PNG",
                                          "images/b.jpg": b"\xff\xd8"})
         (self.root / "proj" / "empty").mkdir()
-        tree, notes = self.tree(self.root / "proj")
+        tree, notes = self.tree(self.root / "proj", "--tokens")
         self.assertEqual(tree, ["proj/ (1 file, ~1 tokens)", "  a.txt ~1"])
         self.assertIn("Not listed: 2 binary.", notes)
-        tree, _ = self.tree(self.root / "proj", "-a")
+        tree, _ = self.tree(self.root / "proj", "-a", "--tokens")
         self.assertIn("  images/ (2 files, ~0)", tree)
         self.assertIn("    a.png [binary]", tree)
         self.assertFalse(any("empty" in line for line in tree))
@@ -559,11 +732,16 @@ class TotalsTests(WalkTest):
         count, tokens = shared_totals(project)
         self.assertEqual(count, 8)
         self.assertGreater(tokens, 12345)
-        tree, _ = self.tree(project)
+        tree, _ = self.tree(project, "--tokens")
         self.assertEqual(tree[0], f"proj/ ({count:,} files, ~{dt.short_number(tokens)} tokens)")
-        scan = dt.scan_folder(project, False, pps_tokens.CHARS_PER_TOKEN)
+        scan = dt.scan_folder(project, False, True, pps_tokens.CHARS_PER_TOKEN)
         self.assertEqual((scan.root.file_count, scan.root.tokens), (count, tokens))
         self.assertEqual(scan.binary, 2)
+        # Without --tokens: the same files are listed, and every token count is 0.
+        tree, _ = self.tree(project)
+        self.assertEqual(tree[0], f"proj/ ({count:,} files)")
+        scan = dt.scan_folder(project, False, False, pps_tokens.CHARS_PER_TOKEN)
+        self.assertEqual((scan.root.file_count, scan.root.tokens, scan.binary), (count, 0, 2))
 
 
 class NoteTests(WalkTest):
@@ -571,8 +749,10 @@ class NoteTests(WalkTest):
 
     def test_clean_project_has_one_note_line(self):
         write_files(self.root / "proj", {"a.py": "x = 1\n", "b.md": "# B\n"})
-        _, notes = self.tree(self.root / "proj")
+        _, notes = self.tree(self.root / "proj", "--tokens")
         self.assertEqual(notes, [f"Listing: folder walk. {LISTING_NOTE}"])
+        _, notes = self.tree(self.root / "proj")
+        self.assertEqual(notes, ["Listing: folder walk."])
 
     def test_skipped_folders_without_binary_files(self):
         write_files(self.root / "proj", {"a.py": "x\n", "node_modules/m.js": "x\n"})
@@ -589,12 +769,15 @@ class NoteTests(WalkTest):
             return REAL_OPEN(file, *args, **kwargs)
 
         with mock.patch.object(pps_tokens, "open", fake_open, create=True):
-            tree, notes = self.tree(self.root / "proj")
-            all_tree, all_notes = self.tree(self.root / "proj", "-a")
+            tree, notes = self.tree(self.root / "proj", "--tokens")
+            all_tree, all_notes = self.tree(self.root / "proj", "-a", "--tokens")
+            plain_tree, plain_notes = self.tree(self.root / "proj")
         self.assertEqual(tree, ["proj/ (1 file, ~10 tokens)", "  ok.txt ~10"])
         self.assertEqual(notes[1], "Not listed: 1 binary, 1 unreadable.")
         self.assertNotIn("  locked.txt", "\n".join(all_tree))
         self.assertEqual(all_notes[1], "Not listed: 1 unreadable.")
+        self.assertEqual(plain_tree, ["proj/ (1 file)", "  ok.txt"])
+        self.assertEqual(plain_notes[1], "Not listed: 1 binary, 1 unreadable.")
 
     def test_hint_only_when_something_is_folded_or_summed_up(self):
         write_files(self.root / "small", {"a.txt": "x", "sub/b.txt": "x", "sub/c.txt": "x"})
@@ -617,7 +800,7 @@ class NoteTests(WalkTest):
     def test_ratio_comes_from_the_constant(self):
         write_files(self.root / "proj", {"a.txt": "x" * 30})
         with mock.patch.object(dt, "CHARS_PER_TOKEN", 2.5):
-            tree, notes = self.tree(self.root / "proj")
+            tree, notes = self.tree(self.root / "proj", "--tokens")
         self.assertEqual(tree[1], "  a.txt ~12")
         self.assertIn("about 2.5 characters per token", notes[0])
 
@@ -707,7 +890,7 @@ class GitTests(TempFolderTest):
             "secret/key.txt": "hidden\n",
         })
         self.git("add", "tracked.py")
-        code, out, err = run_main(self.repo)
+        code, out, err = run_main(self.repo, "--tokens")
         self.assertEqual(code, 0, err)
         tree, notes = split_output(out)
         self.assertEqual(tree, ["repo/ (3 files, ~16 tokens)", "  .gitignore ~5",
@@ -717,7 +900,7 @@ class GitTests(TempFolderTest):
     def test_nested_repo_is_a_folder_not_scanned(self):
         write_files(self.repo, {"outer.txt": "hello\n", "nested/inner.txt": "inside\n"})
         self.git("init", "-q", "nested")
-        code, out, err = run_main(self.repo)
+        code, out, err = run_main(self.repo, "--tokens")
         self.assertEqual(code, 0, err)
         tree, notes = split_output(out)
         self.assertEqual(tree, ["repo/ (1 file, ~2 tokens)", "  outer.txt ~2"])
@@ -730,7 +913,7 @@ class GitTests(TempFolderTest):
         self.assertEqual(pps_files.list_folder(self.repo, False).method, "git")
         count, tokens = shared_totals(self.repo)
         self.assertEqual((count, tokens), (4, 2535))
-        code, out, err = run_main(self.repo)
+        code, out, err = run_main(self.repo, "--tokens")
         self.assertEqual(code, 0, err)
         self.assertEqual(out.splitlines()[0], "repo/ (4 files, ~2.5k tokens)")
 
@@ -758,7 +941,8 @@ class ErrorTests(WalkTest):
 
     def test_bad_usage_exits_2(self):
         for args in (["-L", "0"], ["-L", "x"], ["-L", "-1"], ["--max-lines", "-1"],
-                     ["--max-lines", "x"], [self.root, self.root], ["--no-such-option"]):
+                     ["--max-lines", "x"], [self.root, self.root], ["--no-such-option"],
+                     ["-t"], ["--tokens=1"]):   # --tokens has no short letter and no value
             with self.subTest(args=args):
                 code, out, err = run_main(*args)
                 self.assertEqual((code, out), (2, ""))
@@ -770,14 +954,19 @@ class ErrorTests(WalkTest):
         # Only the names: Python 3.13 writes "-L, --level N" where 3.12 writes "-L N, --level N".
         for text in ["-L", "--level", "-d, --dirs-only", "-a, --all", "--max-lines", "exit codes"]:
             self.assertIn(text, out)
+        self.assertRegex(out, r"(?m)^ +--tokens +add estimated tokens")
+        self.assertIn("reads every listed file in full", " ".join(out.split()))
 
     def test_options_are_read(self):
-        args = dt.build_parser().parse_args(["src", "-L", "2", "-d", "-a", "--max-lines", "0"])
-        self.assertEqual((args.path, args.level, args.dirs_only, args.all, args.max_lines),
-                         ("src", 2, True, True, 0))
+        args = dt.build_parser().parse_args(["src", "-L", "2", "-d", "-a", "--max-lines", "0",
+                                             "--tokens"])
+        self.assertEqual(
+            (args.path, args.level, args.dirs_only, args.all, args.max_lines, args.tokens),
+            ("src", 2, True, True, 0, True))
         args = dt.build_parser().parse_args([])
-        self.assertEqual((args.path, args.level, args.dirs_only, args.all, args.max_lines),
-                         (".", None, False, False, 200))
+        self.assertEqual(
+            (args.path, args.level, args.dirs_only, args.all, args.max_lines, args.tokens),
+            (".", None, False, False, 200, False))
 
 
 class BrokenPipeTests(WalkTest):
@@ -789,7 +978,7 @@ class BrokenPipeTests(WalkTest):
         out, err = ClosedPipe(fails_on, error), io.StringIO()
         with mock.patch.object(dt, "point_stdout_at_devnull") as devnull, \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = dt.main([str(self.root / "proj")])
+            code = dt.main([str(self.root / "proj"), "--tokens"])
         return code, out.getvalue(), err.getvalue(), devnull
 
     def test_print_fails(self):
@@ -841,7 +1030,7 @@ class SubprocessTests(TempFolderTest):
                if key not in ("PYTHONIOENCODING", "PYTHONUTF8")}
         # -a always walks the folder, so git plays no part here.
         result = subprocess.run(
-            [sys.executable, str(SCRIPT), str(self.root / "proj"), "-a"],
+            [sys.executable, str(SCRIPT), str(self.root / "proj"), "-a", "--tokens"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=env, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
@@ -874,7 +1063,7 @@ class SubprocessTests(TempFolderTest):
         write_files(self.root / "proj",
                     {f"{index:04d}{'x' * 120}.txt": "x" for index in range(1200)})
         lines, code, err = self.run_and_close_early(1, self.root / "proj", "-a",
-                                                    "--max-lines", "0")
+                                                    "--max-lines", "0", "--tokens")
         self.assertTrue(lines[0].startswith(b"proj/ (1,200 files, ~"), lines)
         self.assertEqual(err, "")  # no traceback and no "Exception ignored" message
         self.assertEqual(code, 1)  # 0 would mean the pipe never closed early
@@ -942,7 +1131,7 @@ class BootstrapTests(TempFolderTest):
         write_files(self.root / "data", {"a.txt": "hello world\n"})
         self.assertEqual(list(self.root.rglob("__pycache__")), [])
         # -a always walks the folder, so git plays no part here.
-        code, out, err = self.run_python(copy, self.root / "data", "-a")
+        code, out, err = self.run_python(copy, self.root / "data", "-a", "--tokens")
         self.assertEqual(code, 0, err)
         self.assertTrue(out.startswith("data/ (1 file, ~4 tokens)"), out)
         self.assertEqual(list(self.root.rglob("__pycache__")), [])
@@ -974,7 +1163,9 @@ class CodeTests(unittest.TestCase):
 
     def test_usage_docstring(self):
         self.assertIn("Usage:", dt.__doc__)
-        self.assertIn("python dir_tree.py [PATH] [-L N] [-d] [-a] [--max-lines N]", dt.__doc__)
+        self.assertIn("python dir_tree.py [PATH] [-L N] [-d] [-a] [--max-lines N] [--tokens]",
+                      dt.__doc__)
+        self.assertIn("python dir_tree.py . --tokens", dt.__doc__)
 
     def test_no_em_dashes(self):
         self.assertNotIn(chr(0x2014), self.source)  # the em dash character

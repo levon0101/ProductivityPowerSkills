@@ -6,9 +6,14 @@ character, and so does CRLF. Binary files are found by their extension or by
 looking at their first bytes, and are not counted. This is an offline
 estimate, not an exact tokenizer count. Files are only read, never changed.
 
+When no token count is needed, file_kind tells text from binary without
+reading the whole file: it looks at the extension and at most the first
+SNIFF_BYTES bytes.
+
 Usage:
-    from pps_shared.tokens import check_file
+    from pps_shared.tokens import check_file, file_kind
     status, tokens, size = check_file(path, rel, extension, excludes, chars_per_token)
+    kind = file_kind(path, extension)   # "text", "binary" or "unreadable"
 """
 
 import codecs
@@ -186,3 +191,21 @@ def check_file(path: str, rel: str, extension: str, excludes: Sequence[str],
         return "binary", 0, 0
     ascii_chars, other_chars, size = measured
     return "text", estimate_tokens(ascii_chars, other_chars, chars_per_token), size
+
+
+def file_kind(path: str, extension: str) -> str:
+    """Return "text", "binary" or "unreadable", reading at most SNIFF_BYTES bytes.
+
+    The same answer as check_file's status (without excludes), but a file
+    with a binary extension is not opened, and any other file is judged by
+    its first bytes only. So a read error after those bytes is not seen: such
+    a file is "text" here and "unreadable" in check_file.
+    """
+    if extension in BINARY_EXTENSIONS:
+        return "binary"
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(SNIFF_BYTES)
+    except OSError:
+        return "unreadable"
+    return "binary" if sniff_encoding(head) is None else "text"

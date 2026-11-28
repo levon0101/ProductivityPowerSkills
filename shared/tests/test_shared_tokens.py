@@ -12,6 +12,7 @@ import re
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -27,6 +28,27 @@ def reference_counts(text):
     counted = re.sub(r"[ \t]{2,}", " ", text).replace("\r\n", "\n")
     other = sum(1 for char in counted if ord(char) >= 128)
     return len(counted) - other, other
+
+
+class CountingFile:
+    """An open file that adds the bytes each read() returns to counts[key]."""
+
+    def __init__(self, stream, counts, key):
+        self.stream, self.counts, self.key = stream, counts, key
+
+    def read(self, size=-1):
+        data = self.stream.read(size)
+        self.counts[self.key] += len(data)
+        return data
+
+    def seek(self, *args):
+        return self.stream.seek(*args)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.stream.close()
 
 
 class TempFolderTest(unittest.TestCase):
@@ -145,6 +167,66 @@ class CheckFileTests(TempFolderTest):
         path = str(self.root / "gone.txt")
         self.assertEqual(tokens.check_file(path, "gone.txt", ".txt", [], 3.0),
                          ("unreadable", 0, 0))
+
+
+class FileKindTests(TempFolderTest):
+    """file_kind: text, binary or unreadable, from the first bytes only."""
+
+    FIXTURES = {   # name: (content, the status check_file gives)
+        "ascii.txt": (b"hello world\n", "text"),
+        "utf8.md": ("привет мир, 日本語 ✓\n".encode("utf-8"), "text"),
+        "utf16.txt": ("hello world\n".encode("utf-16"), "text"),   # starts with a BOM
+        "old.txt": ("café résumé naïve\n".encode("cp1252"), "text"),
+        "empty.txt": (b"", "text"),
+        "nul.dat": (b"abc\x00def", "binary"),
+        "logo.png": (b"\x89PNG\r\n\x1a\n", "binary"),
+    }
+
+    def write(self, name, data):
+        path = self.root / name
+        path.write_bytes(data)
+        return str(path)
+
+    def test_same_answer_as_check_file(self):
+        for name, (data, status) in self.FIXTURES.items():
+            path = self.write(name, data)
+            extension = os.path.splitext(name)[1]
+            with self.subTest(name=name):
+                self.assertEqual(tokens.check_file(path, name, extension, [], 3.0)[0], status)
+                self.assertEqual(tokens.file_kind(path, extension), status)
+
+    def test_reads_no_further_than_sniff_bytes(self):
+        big_text = self.write("big.txt", b"x = 1\n" * (10 * tokens.SNIFF_BYTES))
+        big_binary = self.write("big.dat", b"\0" * (10 * tokens.SNIFF_BYTES))
+        logo = self.write("logo.png", b"only text in here")
+        opened, read = [], Counter()
+
+        def counting_open(file, *args, **kwargs):
+            name = os.path.basename(os.fspath(file))
+            opened.append(name)
+            return CountingFile(REAL_OPEN(file, *args, **kwargs), read, name)
+
+        with mock.patch.object(tokens, "open", counting_open, create=True):
+            self.assertEqual(tokens.file_kind(big_text, ".txt"), "text")
+            self.assertEqual(tokens.file_kind(big_binary, ".dat"), "binary")
+            self.assertEqual(tokens.file_kind(logo, ".png"), "binary")
+            self.assertEqual(opened, ["big.txt", "big.dat"])   # the .png is not opened
+            self.assertEqual(read, {"big.txt": tokens.SNIFF_BYTES, "big.dat": tokens.SNIFF_BYTES})
+            # check_file sniffs, then reads the whole file, and the counter sees it.
+            read.clear()
+            tokens.check_file(big_text, "big.txt", ".txt", [], 3.0)
+        self.assertEqual(read["big.txt"], tokens.SNIFF_BYTES + os.path.getsize(big_text))
+
+    def test_file_that_cannot_be_opened_is_unreadable(self):
+        locked = self.write("locked.txt", b"secret\n")
+
+        def fake_open(file, *args, **kwargs):
+            raise PermissionError(13, "Permission denied", os.fspath(file))
+
+        with mock.patch.object(tokens, "open", fake_open, create=True):
+            self.assertEqual(tokens.file_kind(locked, ".txt"), "unreadable")
+        self.assertEqual(tokens.file_kind(str(self.root / "gone.txt"), ".txt"), "unreadable")
+        self.assertEqual(tokens.file_kind(str(self.root), ""), "unreadable")   # a folder
 
 
 if __name__ == "__main__":

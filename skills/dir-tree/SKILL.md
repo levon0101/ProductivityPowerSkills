@@ -1,12 +1,12 @@
 ---
 name: dir-tree
-description: Show a project's folder and file tree (the project structure) in a short form, with estimated tokens. Follows .gitignore, skips build, dependency and binary files, folds big folders, and marks entry points, config files, docs and test folders. Use when starting work in an unfamiliar project or repo, planning where a new feature goes, analyzing or reviewing a codebase, or when the user asks for the project structure, a file tree, or where files are.
+description: Show a project's folder and file tree (the project structure) in a short form, with file counts per folder. Can add estimated tokens per file and folder on request. Follows .gitignore, skips build, dependency and binary files, folds big folders, and marks entry points, config files, docs and test folders. Use when starting work in an unfamiliar project or repo, planning where a new feature goes, analyzing or reviewing a codebase, or when the user asks for the project structure, a file tree, or where files are.
 allowed-tools: Bash(python "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" *), Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" *), Bash(py "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" *)
 ---
 
 # Folder tree
 
-A bundled script prints a short map of one folder: its folders and files, the estimated tokens of each, and markers on key files and folders. It works offline, needs no API key, and only reads files.
+A bundled script prints a short map of one folder: its folders with their file counts, its files, and markers on key files and folders. With `--tokens`, it also shows estimated tokens. It works offline, needs no API key, and only reads files.
 
 ## Run it
 
@@ -30,18 +30,19 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" "<folder>"
 | Option | What it does |
 |---|---|
 | `-L N` | Show at most N levels. The entries of the mapped folder are level 1. Folders at the last level are folded. |
-| `-d` | Folders only, no file lines. File counts and tokens stay the same. |
+| `-d` | Folders only, no file lines. File counts (and tokens, with `--tokens`) stay the same. |
 | `-a` | List every file, binary ones too: no .gitignore and no skipped folders. Only .git, .hg and .svn stay skipped. |
 | `--max-lines N` | Line budget for the tree (default 200, 0 = no limit). Big folders are folded to stay within it. The notes at the end do not count. |
+| `--tokens` | Add estimated tokens to each folder and file line. Slower on big folders, because it reads every listed file in full. |
 
 ## How to read the output
 
-- The first line is the mapped folder (the top folder) with its totals, for example `proj/ (21 files, ~51k tokens)`.
+- The first line is the mapped folder (the top folder) with its file count, for example `proj/ (21 files)`.
 - Each indent step means "inside the folder above".
 - `a/b/` is one line for a folder `a` that holds only the folder `b`. `docs/guide.md` is one line for a folder `docs` that holds only that file.
-- `src/ (12 files, ~30k)`: the listed files below that folder, at any depth, and their estimated tokens. `main.py ~300` is one file and its tokens. `[binary]` (only with `-a`) is a binary file, with no token estimate.
+- `src/ (12 files)`: the number of listed files below that folder, at any depth. `main.py` is one file. `[binary]` (only with `-a`) is a binary file.
 - `folded`: the content is not shown, only the totals. A folder is folded when its lines do not fit in the budget, when it holds more than 40 entries, or at the `-L` limit. With `--max-lines 0`, only `-L` folds.
-- `+N more folders (...)` and `+N more files (...)`: lines of the top folder that did not fit in the budget, with their totals.
+- `+N more folders (M files)` and `+N more files`: lines of the top folder that did not fit in the budget.
 - Markers come from names only. A joined line gets the markers of all its parts.
   - `[entry]`: an entry point, such as main.py, app.py, Program.cs or index.js.
   - `[config]`: a project or build file, such as package.json, pyproject.toml, *.csproj or Dockerfile.
@@ -53,12 +54,23 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" "<folder>"
   - `Folders not scanned:` skipped folders and how many of each, for example build or dependency folders in a folder walk, nested git repos, or .git with `-a`.
   - A last line says how to see what is folded or summed up, when something is.
 
+With `--tokens`, the lines also show estimated tokens (`~T`):
+
+- `proj/ (21 files, ~51k tokens)` and `src/ (12 files, ~30k)`: the tokens of all listed files below the folder. `main.py ~300`: the tokens of one file. `+N more files (~T)`: the tokens of the files not shown.
+- A `[binary]` file has no estimate.
+- The first note line also says `~ = estimated tokens`.
+
+## When to add --tokens
+
+- Add `--tokens` when you need to know which files are big or costly to read before you read them, or when the user asks about size, tokens, or what fits in context.
+- It is slower on big folders, because it reads every listed file in full. Without it, the script reads only the start of each file, to tell text from binary.
+- A file with a big number, for example `~50k`, is costly to read whole. Search it, or read only a part of it.
+
 ## Tips
 
 - In an unfamiliar project, run it first. Then read only the files you need.
 - To see inside a folded folder, run it on that folder, for example `"src/api"`. This is better than raising `--max-lines` for the whole repo.
 - For a quick look at a big repo, use `-d` or `-L 2`.
-- A file with a big number, for example `~50k`, is costly to read whole. Search it, or read only a part of it.
 - `-a` also shows ignored files, build and dependency folders, and binary files. It can be slow on big folders.
 - Do not pipe the output into `head` or `tail`. Use `-L` or `--max-lines` instead.
 - The map is built fresh on every run, and nothing is saved. After files change, run it again.
@@ -70,7 +82,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" "<folder>"
 
 ## Limits
 
-- Token numbers are offline estimates (about 3 characters per token). Real counts depend on the model and the content.
+- Token numbers (only with `--tokens`) are offline estimates (about 3 characters per token). Real counts depend on the model and the content.
 - Only text files are listed, unless you use `-a`.
 - Folders with no listed files are not shown: empty folders, and without `-a`, folders with only binary files.
 - A link to a file is listed like a normal file. Links to folders are not followed.

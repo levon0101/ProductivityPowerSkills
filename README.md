@@ -20,7 +20,7 @@ The numbers are an offline estimate (about 3 characters per token), not an exact
 
 ### dir-tree
 
-Shows a project's folder and file tree in a short form, with estimated tokens for each folder and file. It follows `.gitignore`, skips build, dependency and binary files, folds big folders, and marks entry points, config files, docs and test folders. Claude can also use it by itself when it starts work in a project, to choose which files to read.
+Shows a project's folder and file tree in a short form, with the number of files in each folder. With `--tokens`, it also shows estimated tokens for each folder and file. It follows `.gitignore`, skips build, dependency and binary files, folds big folders, and marks entry points, config files, docs and test folders. Claude can also use it by itself when it starts work in a project, to choose which files to read.
 
 Example prompts:
 
@@ -36,24 +36,25 @@ Options:
 - `-d`: folders only, no files.
 - `-a`: every file, also ignored, build, dependency and binary files.
 - `--max-lines N`: line budget for the tree (default 200, 0 = no limit).
+- `--tokens`: add estimated tokens for each folder and file. It is slower on big folders, because it reads every listed file in full.
 
 Sample output for this repo, with `--max-lines 12` to keep it short (the notes after the tree are left out):
 
 ```
-ProductivityPowerSkills/ (22 files, ~55k tokens)
-  .claude/agents/ (2 files, ~1.8k)
-    developer.md ~765
-    project-manager.md ~1k
-  .claude-plugin/ (2 files, ~186, folded)
-  docs/BACKLOG.md ~1.8k [docs]
-  shared/ (8 files, ~9.7k, folded)
-  skills/ (6 files, ~39k, folded)
-  .gitignore ~46
-  CLAUDE.md ~906 [docs]
-  README.md ~1.2k [docs]
+ProductivityPowerSkills/ (22 files)
+  .claude/agents/ (2 files)
+    developer.md
+    project-manager.md
+  .claude-plugin/ (2 files, folded)
+  docs/BACKLOG.md [docs]
+  shared/ (8 files, folded)
+  skills/ (6 files, folded)
+  .gitignore
+  CLAUDE.md [docs]
+  README.md [docs]
 ```
 
-A folded folder shows only its totals. To see inside it, run dir-tree on that folder. The token numbers are offline estimates, as in token-calc.
+A folded folder shows only its totals. To see inside it, run dir-tree on that folder. With `--tokens`, each line also shows estimated tokens, for example `src/ (12 files, ~30k)` or `main.py ~300`. These are offline estimates, as in token-calc.
 
 ## Install
 
