@@ -28,13 +28,12 @@ from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "dir_tree.py"
 SKILL_FILE = Path(__file__).resolve().parents[1] / "SKILL.md"
-SHARED = Path(__file__).resolve().parents[3] / "shared"
 TOKEN_CALC_SCRIPT = (Path(__file__).resolve().parents[2]
                      / "token-calc" / "scripts" / "count_tokens.py")
 sys.path.insert(0, str(SCRIPT.parent))
 
 import dir_tree as dt  # noqa: E402  (needs the path set above)
-from pps_shared import files as pps_files  # noqa: E402  (dir_tree put shared/ on the path)
+from pps_shared import files as pps_files  # noqa: E402  (the copy in scripts/pps_shared)
 from pps_shared import tokens as pps_tokens  # noqa: E402
 
 REAL_OPEN = open
@@ -1078,15 +1077,7 @@ class SubprocessTests(TempFolderTest):
 
 
 class BootstrapTests(TempFolderTest):
-    """The block that finds <plugin root>/shared, run as a real script in a temp tree."""
-
-    def copy_script(self, plugin):
-        """Copy dir_tree.py to plugin/skills/dir-tree/scripts and return the copy."""
-        scripts = plugin / "skills" / "dir-tree" / "scripts"
-        scripts.mkdir(parents=True)
-        copy = scripts / SCRIPT.name
-        shutil.copyfile(SCRIPT, copy)
-        return copy
+    """The block that loads scripts/pps_shared, run as a real script in a temp folder."""
 
     def run_python(self, *args):
         """Run a child Python and return (exit code, stdout, stderr) as text."""
@@ -1103,35 +1094,28 @@ class BootstrapTests(TempFolderTest):
         lines = err.splitlines()
         self.assertEqual(len(lines), 1, err)
         self.assertTrue(lines[0].startswith("error: shared code not found: "), err)
-        self.assertIn("whole plugin folder", lines[0])
+        self.assertIn("whole skill folder", lines[0])
         return lines[0]
 
-    def test_missing_shared_folder_gives_one_error_line(self):
-        plugin = self.root / "plugin"
-        copy = self.copy_script(plugin)  # no shared folder next to skills/
+    def test_script_without_its_pps_shared_folder_gives_one_error_line(self):
+        scripts = self.root / "dir-tree" / "scripts"
+        scripts.mkdir(parents=True)
+        copy = scripts / SCRIPT.name
+        shutil.copyfile(SCRIPT, copy)  # only the script, no pps_shared folder next to it
         line = self.assert_one_error_line(*self.run_python(copy, self.root))
-        self.assertIn(str(plugin.resolve() / "shared" / "pps_shared"), line)
+        self.assertIn(str(scripts.resolve() / "pps_shared"), line)
 
-    def test_too_short_path_gives_one_error_line(self):
-        # Run the script's code as if it were saved at the top of the drive, where
-        # there are not three folders above its folder.
-        runner = ("import sys\n"
-                  "source = open(sys.argv[1], encoding='utf-8').read()\n"
-                  "fake = '/dir_tree.py'\n"
-                  "names = {'__name__': '__main__', '__file__': fake}\n"
-                  "exec(compile(source, fake, 'exec'), names)\n")
-        line = self.assert_one_error_line(*self.run_python("-c", runner, SCRIPT, self.root))
-        self.assertIn("pps_shared", line)
-
-    def test_running_the_script_writes_no_pycache(self):
-        plugin = self.root / "plugin"
-        copy = self.copy_script(plugin)
-        shutil.copytree(SHARED, plugin / "shared",
+    def test_skill_folder_works_alone_and_writes_no_pycache(self):
+        # Installed as other tools do it: only the skill folder, with no shared/
+        # folder anywhere above it.
+        skill = self.root / ".agents" / "skills" / "dir-tree"
+        shutil.copytree(SCRIPT.parents[1], skill,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         write_files(self.root / "data", {"a.txt": "hello world\n"})
         self.assertEqual(list(self.root.rglob("__pycache__")), [])
         # -a always walks the folder, so git plays no part here.
-        code, out, err = self.run_python(copy, self.root / "data", "-a", "--tokens")
+        code, out, err = self.run_python(skill / "scripts" / SCRIPT.name, self.root / "data",
+                                         "-a", "--tokens")
         self.assertEqual(code, 0, err)
         self.assertTrue(out.startswith("data/ (1 file, ~4 tokens)"), out)
         self.assertEqual(list(self.root.rglob("__pycache__")), [])
@@ -1184,8 +1168,8 @@ class CodeTests(unittest.TestCase):
     def test_bootstrap_block_is_the_same_as_token_calc(self):
         def block(text):
             start = text.index("# Bootstrap:")
-            end = text.index("sys.path.insert(0, str(_SHARED))", start)
-            return text[start:end]
+            last_line = "sys.path.insert(0, str(_SCRIPTS))\n"
+            return text[start:text.index(last_line, start) + len(last_line)]
 
         self.assertEqual(block(self.source),
                          block(TOKEN_CALC_SCRIPT.read_text(encoding="utf-8")))

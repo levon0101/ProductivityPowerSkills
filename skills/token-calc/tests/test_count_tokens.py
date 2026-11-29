@@ -7,8 +7,9 @@ All fixtures live in temp folders, never in this repo. Walk tests replace the
 git call, so they pass inside or outside a git repo. Git tests are skipped
 when git is missing and do not read the user's own git config.
 
-The file finder and the estimate live in shared/pps_shared, so mocks patch
-those modules. Tests that only call shared functions are in shared/tests.
+The file finder and the estimate live in pps_shared (scripts/pps_shared, a
+copy of shared/pps_shared), so mocks patch those modules. Tests that only call
+shared functions are in shared/tests.
 """
 
 import ast
@@ -25,11 +26,10 @@ from pathlib import Path
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "count_tokens.py"
-SHARED = Path(__file__).resolve().parents[3] / "shared"
 sys.path.insert(0, str(SCRIPT.parent))
 
 import count_tokens as ct  # noqa: E402  (needs the path set above)
-from pps_shared import files as pps_files  # noqa: E402  (count_tokens put shared/ on the path)
+from pps_shared import files as pps_files  # noqa: E402  (the copy in scripts/pps_shared)
 from pps_shared import tokens as pps_tokens  # noqa: E402
 
 REAL_OPEN = open
@@ -648,15 +648,7 @@ class ErrorTests(WalkTest):
 
 
 class BootstrapTests(TempFolderTest):
-    """The block that finds <plugin root>/shared, run as a real script in a temp tree."""
-
-    def copy_script(self, plugin):
-        """Copy count_tokens.py to plugin/skills/token-calc/scripts and return the copy."""
-        scripts = plugin / "skills" / "token-calc" / "scripts"
-        scripts.mkdir(parents=True)
-        copy = scripts / SCRIPT.name
-        shutil.copyfile(SCRIPT, copy)
-        return copy
+    """The block that loads scripts/pps_shared, run as a real script in a temp folder."""
 
     def run_python(self, *args):
         """Run a child Python and return (exit code, stdout, stderr) as text."""
@@ -673,35 +665,28 @@ class BootstrapTests(TempFolderTest):
         lines = err.splitlines()
         self.assertEqual(len(lines), 1, err)
         self.assertTrue(lines[0].startswith("error: shared code not found: "), err)
-        self.assertIn("whole plugin folder", lines[0])
+        self.assertIn("whole skill folder", lines[0])
         return lines[0]
 
-    def test_missing_shared_folder_gives_one_error_line(self):
-        plugin = self.root / "plugin"
-        copy = self.copy_script(plugin)  # no shared folder next to skills/
+    def test_script_without_its_pps_shared_folder_gives_one_error_line(self):
+        scripts = self.root / "token-calc" / "scripts"
+        scripts.mkdir(parents=True)
+        copy = scripts / SCRIPT.name
+        shutil.copyfile(SCRIPT, copy)  # only the script, no pps_shared folder next to it
         line = self.assert_one_error_line(*self.run_python(copy, self.root))
-        self.assertIn(str(plugin.resolve() / "shared" / "pps_shared"), line)
+        self.assertIn(str(scripts.resolve() / "pps_shared"), line)
 
-    def test_too_short_path_gives_one_error_line(self):
-        # Run the script's code as if it were saved at the top of the drive, where
-        # there are not three folders above its folder.
-        runner = ("import sys\n"
-                  "source = open(sys.argv[1], encoding='utf-8').read()\n"
-                  "fake = '/count_tokens.py'\n"
-                  "names = {'__name__': '__main__', '__file__': fake}\n"
-                  "exec(compile(source, fake, 'exec'), names)\n")
-        line = self.assert_one_error_line(*self.run_python("-c", runner, SCRIPT, self.root))
-        self.assertIn("pps_shared", line)
-
-    def test_running_the_script_writes_no_pycache(self):
-        plugin = self.root / "plugin"
-        copy = self.copy_script(plugin)
-        shutil.copytree(SHARED, plugin / "shared",
+    def test_skill_folder_works_alone_and_writes_no_pycache(self):
+        # Installed as other tools do it: only the skill folder, with no shared/
+        # folder anywhere above it.
+        skill = self.root / ".agents" / "skills" / "token-calc"
+        shutil.copytree(SCRIPT.parents[1], skill,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         write_files(self.root / "data", {"a.txt": "hello world\n"})
         self.assertEqual(list(self.root.rglob("__pycache__")), [])
         # --all always walks the folder, so git plays no part here.
-        code, out, err = self.run_python(copy, self.root / "data", "--all")
+        code, out, err = self.run_python(skill / "scripts" / SCRIPT.name, self.root / "data",
+                                         "--all")
         self.assertEqual(code, 0, err)
         self.assertTrue(out.startswith("Estimated tokens: 4"), out)
         self.assertEqual(list(self.root.rglob("__pycache__")), [])

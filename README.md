@@ -1,6 +1,6 @@
 # ProductivityPowerSkills
 
-A Claude Code plugin with small, ready-to-use skills that save time and tokens for people who work with AI agents. Install it once, and Claude uses each skill when your request needs it.
+A Claude Code plugin with small, ready-to-use skills that save time and tokens for people who work with AI agents. Install it once, and Claude uses each skill when your request needs it. The skills also work in other AI coding tools that read the open Agent Skills format, such as Codex, OpenCode and GitHub Copilot.
 
 ## Skills
 
@@ -58,6 +58,8 @@ A folded folder shows only its totals. To see inside it, run dir-tree on that fo
 
 ## Install
 
+### Claude Code
+
 In Claude Code, type:
 
 ```
@@ -73,6 +75,36 @@ On Claude Code 2.1.275 or later, one step is enough:
 
 A local folder path also works in place of `<owner>/<repo>`, for example `./ProductivityPowerSkills`.
 
+### Other AI coding tools
+
+Each skill folder works on its own. Codex, OpenCode, GitHub Copilot (CLI and VS Code), Gemini CLI (skills are still experimental there), Cursor and other tools can use them.
+
+With the `skills` installer (needs Node.js):
+
+```
+npx skills add <owner>/<repo> -a codex -a opencode
+```
+
+- `-a` picks the tools, one per `-a`. Tool ids include `codex`, `opencode`, `github-copilot` and `cursor`.
+- `-g` installs the skills for all your projects. Without it, they go into the current project.
+- `npx skills add <owner>/<repo> --list` lists the skills without installing them.
+
+By hand: copy the folders `skills/token-calc` and `skills/dir-tree`, each with all its subfolders, into the tool's skills folder:
+
+| Tool | For all projects | For one project |
+|---|---|---|
+| Codex | `~/.agents/skills/` | `.agents/skills/` |
+| OpenCode | `~/.config/opencode/skills/` or `~/.agents/skills/` | `.agents/skills/` |
+| GitHub Copilot | `~/.copilot/skills/` or `~/.agents/skills/` | `.github/skills/` or `.agents/skills/` |
+| Gemini CLI | `~/.gemini/skills/` or `~/.agents/skills/` | `.agents/skills/` |
+| Cursor | `~/.cursor/skills/` | `.agents/skills/` |
+
+Python 3.9 or later is needed in every tool.
+
+Other tools may ask before they run a script. That is normal: the rules that skip the prompt (`allowed-tools`) work only in Claude Code.
+
+**Warning for Claude Code users:** use the plugin. Do not also install the skills with `npx skills add -a claude-code`, with `--all` (it includes Claude Code), or by copying them into `~/.claude/skills/`. Claude Code would then list each skill twice, and the plugin's skills would need their full name, for example `/productivity-power-skills:dir-tree`.
+
 ## Requirements
 
 - Python 3.9 or later, run as `python`, `python3` or `py`.
@@ -82,7 +114,7 @@ A local folder path also works in place of `<owner>/<repo>`, for example `./Prod
 
 New work goes through two agents in `.claude/agents/`: the `project-manager` plans it and reviews it, and the `developer` builds it. See `CLAUDE.md` for the workflow. To talk to the project manager directly, run `claude --agent project-manager` in this folder.
 
-Code that the skills share lives in `shared/pps_shared/`, and a skill never imports from another skill's folder.
+Code that the skills share lives in `shared/pps_shared/`, and a skill never imports from another skill's folder. Each skill that uses the shared code carries a copy in `skills/<name>/scripts/pps_shared/`, so a skill folder works on its own. Edit only `shared/pps_shared/`, then run `python shared/sync_copies.py`. A test fails while a copy is out of date.
 
 Run all tests (in bash, or Git Bash on Windows):
 

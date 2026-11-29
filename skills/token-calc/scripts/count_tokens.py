@@ -35,18 +35,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-# Bootstrap: load the shared code from <plugin root>/shared/pps_shared. This
-# file is <plugin root>/skills/<name>/scripts/<x>.py, so the plugin root is
-# three folders above the scripts folder. dont_write_bytecode stops Python
-# from writing __pycache__ into the plugin folder.
+# Bootstrap: load the shared code from pps_shared/ next to this script. That
+# folder is a copy of <repo>/shared/pps_shared made by shared/sync_copies.py,
+# so this skill folder works on its own, also in tools other than Claude
+# Code. Edit shared/pps_shared, never the copy. dont_write_bytecode stops
+# Python from writing __pycache__ into the skill folder.
 sys.dont_write_bytecode = True
 _SCRIPTS = Path(__file__).resolve().parent
-_SHARED = _SCRIPTS.parent.parent.parent / "shared"
-if len(_SCRIPTS.parents) < 3 or not (_SHARED / "pps_shared").is_dir():
-    print(f"error: shared code not found: {_SHARED / 'pps_shared'}. Copy or install the whole "
-          "plugin folder, not only the skill folder.", file=sys.stderr)
+if not (_SCRIPTS / "pps_shared").is_dir():
+    print(f"error: shared code not found: {_SCRIPTS / 'pps_shared'}. Copy or install the whole "
+          "skill folder, with its scripts/pps_shared folder.", file=sys.stderr)
     sys.exit(1)
-sys.path.insert(0, str(_SHARED))
+sys.path.insert(0, str(_SCRIPTS))
 
 from pps_shared.console import use_utf8_console  # noqa: E402  (needs the path set above)
 from pps_shared.files import (  # noqa: E402

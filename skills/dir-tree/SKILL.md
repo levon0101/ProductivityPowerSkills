@@ -1,6 +1,7 @@
 ---
 name: dir-tree
 description: Show a project's folder and file tree (the project structure) in a short form, with file counts per folder. Can add estimated tokens per file and folder on request. Follows .gitignore, skips build, dependency and binary files, folds big folders, and marks entry points, config files, docs and test folders. Use when starting work in an unfamiliar project or repo, planning where a new feature goes, analyzing or reviewing a codebase, or when the user asks for the project structure, a file tree, or where files are.
+compatibility: Requires Python 3.9 or later.
 allowed-tools: Bash(python "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" *), Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" *), Bash(py "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" *)
 ---
 
@@ -14,6 +15,7 @@ A bundled script prints a short map of one folder: its folders with their file c
 python "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" "<folder>"
 ```
 
+- Claude Code fills in this skill's folder in these commands. In other tools, replace the placeholder that starts with `$` with the path of the folder that holds this SKILL.md.
 - Keep the double quotes around the script path. They matter on Windows.
 - If the user gives no folder, pass `.` (the current working folder).
 - Pass the user's options through. For example, for `/dir-tree src -L 2`, run `python "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" "src" -L 2`.
@@ -90,5 +92,5 @@ With `--tokens`, the lines also show estimated tokens (`~T`):
 ## Errors
 
 - Exit 1 with "error: path not found" or "error: not a folder": check the path and run again.
-- Exit 1 with "error: shared code not found": the plugin folder is incomplete. Reinstall the whole plugin.
+- Exit 1 with "error: shared code not found": the skill folder is incomplete. Install the whole skill folder again.
 - Exit 2 means a bad option, for example `-L 0` or two folders. Check the options above.

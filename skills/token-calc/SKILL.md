@@ -1,6 +1,7 @@
 ---
 name: token-calc
 description: Estimate how many tokens are in a file, a folder or a whole repo, offline and with no API key. Counts text files only (code, docs, config), follows .gitignore, skips binary files and build or dependency folders, and reports the total, the biggest files and the tokens per file type. Use when the user asks how many tokens a file, folder, project or repo has, whether some files fit in a context window, or which files or file types use the most tokens.
+compatibility: Requires Python 3.9 or later.
 allowed-tools: Bash(python "${CLAUDE_SKILL_DIR}/scripts/count_tokens.py" *), Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/count_tokens.py" *), Bash(py "${CLAUDE_SKILL_DIR}/scripts/count_tokens.py" *)
 ---
 
@@ -14,6 +15,7 @@ A bundled script estimates the tokens in files and folders. It works offline, ne
 python "${CLAUDE_SKILL_DIR}/scripts/count_tokens.py" "<path>"
 ```
 
+- Claude Code fills in this skill's folder in these commands. In other tools, replace the placeholder that starts with `$` with the path of the folder that holds this SKILL.md.
 - Keep the double quotes around the script path. They matter on Windows.
 - You can pass several files or folders, for example: `python "${CLAUDE_SKILL_DIR}/scripts/count_tokens.py" docs README.md`
 - For "this folder", "this repo" or "this project", pass `.` (the current working folder).
@@ -60,4 +62,5 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/count_tokens.py" "<path>"
 ## Errors
 
 - Exit 1 usually means a wrong path (the script prints "error: path not found"). Check the path and run again.
+- Exit 1 with "error: shared code not found": the skill folder is incomplete. Install the whole skill folder again.
 - Exit 2 means a bad option. Check the options above.
