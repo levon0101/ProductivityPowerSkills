@@ -3,7 +3,8 @@
 Modules:
     files    find the files of a folder (git ls-files or a folder walk)
     tokens   read text files and estimate their tokens, offline
-    console  UTF-8 console output on Windows, macOS and Linux
+    tree     lay out a folder tree within a line budget, folding big folders
+    console  UTF-8 console output, closed pipes and argparse number types
 
 Each skill that uses this package carries a copy of it in
 skills/<name>/scripts/pps_shared, made by shared/sync_copies.py, so the skill

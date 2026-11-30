@@ -80,7 +80,8 @@ class RealRepoTests(unittest.TestCase):
         self.assertEqual(differences, [], "\n".join([OUT_OF_DATE] + differences))
 
     def test_skills_that_carry_a_copy(self):
-        self.assertEqual(sync_copies.skills_using_shared(REPO), ["dir-tree", "token-calc"])
+        self.assertEqual(sync_copies.skills_using_shared(REPO),
+                         ["cs-tree", "dir-tree", "token-calc"])
 
 
 class FakeRepoTests(unittest.TestCase):

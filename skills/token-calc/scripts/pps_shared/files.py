@@ -6,7 +6,8 @@ Otherwise the folder is walked and junk folders such as node_modules, build
 and .venv are skipped. Neither git nor the walk goes through folder links.
 
 Usage:
-    from pps_shared.files import list_folder
+    from pps_shared.files import list_folder, path_problem
+    problem = path_problem(raw_path)   # "" when it is an existing folder
     listing = list_folder(Path("."), scan_all=False)
     for entry in listing.entries:
         print(entry.rel)
@@ -149,6 +150,18 @@ def walk_folder(root: Path, skip_names: AbstractSet[str], method: str) -> Listin
             except OSError:
                 unreadable += 1
     return Listing(method, entries, skipped, unreadable)
+
+
+def path_problem(raw: str) -> str:
+    """Return an error message when a PATH from the command line is not an existing folder.
+
+    Returns "" for an existing folder.
+    """
+    if not raw or not os.path.exists(raw):
+        return f"path not found: {raw or '(empty)'}"
+    if not os.path.isdir(raw):
+        return f"not a folder: {raw}"
+    return ""
 
 
 def list_folder(folder: Path, scan_all: bool) -> Listing:

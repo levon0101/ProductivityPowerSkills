@@ -14,7 +14,7 @@ skills/<skill-name>/   one folder per skill, shipped with the plugin
     pps_shared/        copy of shared/pps_shared, made by shared/sync_copies.py (do not edit)
   tests/               unit tests for the scripts
 shared/                code the skills share, shipped with the plugin
-  pps_shared/          Python package: file finder, token estimate, console output (edit here)
+  pps_shared/          Python package: file finder, token estimate, tree layout, console output (edit here)
   sync_copies.py       copies pps_shared into each skill whose scripts import it
   tests/               unit tests for the shared code, and the check that the copies match
 .claude/agents/        the team that builds this repo (not shipped)

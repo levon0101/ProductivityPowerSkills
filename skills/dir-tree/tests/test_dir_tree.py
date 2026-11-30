@@ -8,11 +8,15 @@ git call, so they pass inside or outside a git repo. Git tests are skipped
 when git is missing and do not read the user's own git config. Tests of the
 line budget build the tree in memory, so they need no files at all. The last
 tests check SKILL.md with plain string handling (no YAML library).
+
+The tree layout, print_report and the number types live in pps_shared
+(scripts/pps_shared, a copy of shared/pps_shared). dir_tree imports them, so
+these tests reach them as dir_tree.<name>; tests that patch that code, such
+as the closed-pipe tests, are in shared/tests.
 """
 
 import ast
 import contextlib
-import errno
 import io
 import os
 import re
@@ -197,30 +201,6 @@ def split_frontmatter(text):
         if colon:
             fields[key.strip()] = value.strip()
     return fields, "\n".join(lines[ends[1] + 1:])
-
-
-class ClosedPipe(io.StringIO):
-    """A stdout whose reader went away: write() or flush() raises OSError.
-
-    The default errno, EPIPE, makes Python raise BrokenPipeError.
-    """
-
-    def __init__(self, fails_on, error=errno.EPIPE):
-        super().__init__()
-        self.fails_on = fails_on   # "write" or "flush"
-        self.error = error
-
-    def fail(self, step):
-        if self.fails_on == step:
-            raise OSError(self.error, os.strerror(self.error))
-
-    def write(self, text):
-        self.fail("write")
-        return super().write(text)
-
-    def flush(self):
-        self.fail("flush")
-        super().flush()
 
 
 class CountingFile:
@@ -789,13 +769,6 @@ class NoteTests(WalkTest):
         self.assertEqual(notes[-1],
                          'To see what "+N more" hides, raise --max-lines (0 means no limit).')
 
-    def test_hint_for_folded_and_summed_up(self):
-        lines, plan = show(tree_of("root", {**ones("A/", 3), **ones("B/", 3), **ones("", 5)}),
-                           max_lines=5)
-        self.assertTrue(plan.folded and plan.summed_up)
-        self.assertIn("folded folder", dt.hint_text(plan))
-        self.assertIn("+N more", dt.hint_text(plan))
-
     def test_ratio_comes_from_the_constant(self):
         write_files(self.root / "proj", {"a.txt": "x" * 30})
         with mock.patch.object(dt, "CHARS_PER_TOKEN", 2.5):
@@ -966,58 +939,6 @@ class ErrorTests(WalkTest):
         self.assertEqual(
             (args.path, args.level, args.dirs_only, args.all, args.max_lines, args.tokens),
             (".", None, False, False, 200, False))
-
-
-class BrokenPipeTests(WalkTest):
-    """The reader closes the pipe early, as "| head -2" does: stop quietly with exit 1."""
-
-    def run_closed(self, fails_on, error=errno.EPIPE):
-        """Run main() with a failing stdout. Returns (code, stdout, stderr, devnull mock)."""
-        write_files(self.root / "proj", {"a.txt": "x" * 30})
-        out, err = ClosedPipe(fails_on, error), io.StringIO()
-        with mock.patch.object(dt, "point_stdout_at_devnull") as devnull, \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = dt.main([str(self.root / "proj"), "--tokens"])
-        return code, out.getvalue(), err.getvalue(), devnull
-
-    def test_print_fails(self):
-        code, out, err, devnull = self.run_closed("write")
-        self.assertEqual((code, out, err), (1, "", ""))
-        devnull.assert_called_once_with()
-
-    def test_flush_fails(self):
-        code, out, err, devnull = self.run_closed("flush")
-        self.assertEqual((code, err), (1, ""))
-        self.assertTrue(out.startswith("proj/ (1 file, ~10 tokens)\n"), out)
-        devnull.assert_called_once_with()
-
-    def test_einval_is_a_closed_pipe_on_windows_only(self):
-        with mock.patch.object(dt, "WINDOWS", True):
-            code, _, err, devnull = self.run_closed("flush", errno.EINVAL)
-        self.assertEqual((code, err), (1, ""))
-        devnull.assert_called_once_with()
-        with mock.patch.object(dt, "WINDOWS", False), self.assertRaises(OSError):
-            self.run_closed("flush", errno.EINVAL)
-
-    def test_other_write_errors_are_not_hidden(self):
-        for windows in (True, False):
-            with self.subTest(windows=windows), mock.patch.object(dt, "WINDOWS", windows):
-                with self.assertRaises(OSError) as caught:
-                    self.run_closed("write", errno.ENOSPC)
-                self.assertEqual(caught.exception.errno, errno.ENOSPC)
-
-    def test_stdout_is_pointed_at_devnull(self):
-        path = self.root / "out.txt"
-        with open(path, "w", encoding="utf-8") as stream:
-            with mock.patch.object(sys, "stdout", stream):
-                dt.point_stdout_at_devnull()
-            stream.write("lost\n")  # goes to os.devnull, also when the file is closed
-        self.assertEqual(path.read_bytes(), b"")
-
-    def test_stdout_without_a_file_descriptor_is_left_alone(self):
-        for stdout in (io.StringIO(), None):
-            with self.subTest(stdout=stdout), mock.patch.object(sys, "stdout", stdout):
-                dt.point_stdout_at_devnull()  # no error
 
 
 class SubprocessTests(TempFolderTest):

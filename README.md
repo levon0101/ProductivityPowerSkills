@@ -56,6 +56,53 @@ ProductivityPowerSkills/ (22 files)
 
 A folded folder shows only its totals. To see inside it, run dir-tree on that folder. With `--tokens`, each line also shows estimated tokens, for example `src/ (12 files, ~30k)` or `main.py ~300`. These are offline estimates, as in token-calc.
 
+### cs-tree
+
+Shows a map of the C# types in a .NET project: a folder tree of its .cs files, with the classes, interfaces, records, structs, enums and delegates in each file and their base types. With `--members`, it also shows constructors, methods, properties, indexers and events. It follows `.gitignore`, skips generated code (EF Core migrations, Designer files, obj and bin), and folds big folders as dir-tree does. Claude can also use it by itself before it adds a feature to a C# project, to see what lives where.
+
+Example prompts:
+
+- "Show me the classes and interfaces in this C# project."
+- "Where should a new service go in this .NET solution?"
+- "What do the constructors and methods of the services in the Application project look like?"
+
+You can also call it directly by typing `/cs-tree <folder>`, or the full name `/productivity-power-skills:cs-tree <folder>`. For example, `/cs-tree src --members` maps the src folder with the members of each type.
+
+Options:
+
+- `-L N`: show at most N levels.
+- `-a`: every .cs file, also ignored files, obj and bin folders, and generated code.
+- `--max-lines N`: line budget for the tree (default 200, 0 = no limit).
+- `--members`: add the constructors, methods, properties, indexers and events of each type, while they fit in the line budget.
+
+Sample output for a small ASP.NET Core project, cut to its first 13 lines (the rest of the tree and the notes are left out):
+
+```
+TodoApi/ (39 .cs files)
+  TodoApi.Api/ (7 files)
+    Endpoints/ (5 files)
+      CommentEndpoints.cs: static class CommentEndpoints
+      ProjectEndpoints.cs: static class ProjectEndpoints
+      TagEndpoints.cs: static class TagEndpoints
+      TodoEndpoints.cs: static class TodoEndpoints
+      UserEndpoints.cs: static class UserEndpoints
+    ErrorHandling/AppExceptionHandler.cs: class AppExceptionHandler : IExceptionHandler
+    Program.cs
+  TodoApi.Application/ (16 files)
+    Dtos/ (6 files)
+      CommentDtos.cs: record CommentDto, CreateCommentRequest
+```
+
+With `--members`, a file line is followed by its types, each with its members one step deeper. A part of that output:
+
+```
+Services/LogEmailSender.cs
+  class LogEmailSender(ILogger<LogEmailSender> logger) : IEmailSender
+    Task SendAsync(string to, string subject, string body, CancellationToken ct)
+```
+
+The C# reader is a careful best effort in plain Python, not a compiler, so unusual code can be misread.
+
 ## Install
 
 ### Claude Code
@@ -89,7 +136,7 @@ npx skills add <owner>/<repo> -a codex -a opencode
 - `-g` installs the skills for all your projects. Without it, they go into the current project.
 - `npx skills add <owner>/<repo> --list` lists the skills without installing them.
 
-By hand: copy the folders `skills/token-calc` and `skills/dir-tree`, each with all its subfolders, into the tool's skills folder:
+By hand: copy the folders `skills/token-calc`, `skills/dir-tree` and `skills/cs-tree`, each with all its subfolders, into the tool's skills folder:
 
 | Tool | For all projects | For one project |
 |---|---|---|

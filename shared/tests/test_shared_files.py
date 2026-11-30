@@ -140,6 +140,21 @@ class GitTests(TempFolderTest):
         self.assertEqual(dict(listing.skipped_folders), {"nested": 1})
 
 
+class PathProblemTests(TempFolderTest):
+    """path_problem: the message for a PATH that is not an existing folder."""
+
+    def test_folder_has_no_problem(self):
+        self.assertEqual(files.path_problem(str(self.root)), "")
+
+    def test_missing_empty_and_file_paths(self):
+        missing = str(self.root / "does-not-exist")
+        self.assertEqual(files.path_problem(missing), f"path not found: {missing}")
+        self.assertEqual(files.path_problem(""), "path not found: (empty)")
+        path = self.root / "a.txt"
+        path.write_bytes(b"hello\n")
+        self.assertEqual(files.path_problem(str(path)), f"not a folder: {path}")
+
+
 class NameTests(unittest.TestCase):
     """is_excluded and extension_of."""
 

@@ -28,7 +28,7 @@ class SharedCodeTests(unittest.TestCase):
                        for path in sorted(PACKAGE.glob("*.py"))}
 
     def test_package_has_its_modules(self):
-        self.assertLessEqual({"__init__.py", "console.py", "files.py", "tokens.py"},
+        self.assertLessEqual({"__init__.py", "console.py", "files.py", "tokens.py", "tree.py"},
                              set(self.sources))
 
     def test_parses_as_python_3_9(self):
