@@ -41,6 +41,9 @@ from pps_shared import files as pps_files  # noqa: E402  (the copy in scripts/pp
 from pps_shared import tokens as pps_tokens  # noqa: E402
 
 REAL_OPEN = open
+FOLDED_HINT = "To see inside a folded folder, run dir-tree on that folder."
+SMALL_MAP_END = " To see it all, run again with --max-lines 0."
+BIG_MAP_END = " Too big for one run: run dir-tree on the folder you need."
 BOX_DRAWING = re.compile("[\u2500-\u257f]")
 FOLDER_LINE = re.compile(r"^ *\S.*/ \(\d[\d,]* files?, ~\d")
 
@@ -138,6 +141,34 @@ def split_output(out):
     lines = out.splitlines()
     blank = lines.index("")
     return lines[:blank], lines[blank + 1:]
+
+
+def expected_full_map(*args):
+    """The full map line for these arguments, worked out from a real run with --max-lines 0.
+
+    The run gets the same arguments plus --max-lines 0 (the last value wins).
+    Lines are the lines of its output; tokens are counted on its output as
+    token-calc counts a file (CharCounter plus estimate_tokens), then rounded.
+    The ending depends on the size limit in the pps_shared.tree module that
+    dir_tree uses, read now, so a test can patch it.
+    """
+    code, out, err = run_main(*args, "--max-lines", "0")
+    if code != 0:
+        raise AssertionError(err)
+    counter = pps_tokens.CharCounter()
+    counter.add(out)
+    tokens = pps_tokens.estimate_tokens(counter.ascii_chars, counter.other_chars)
+    end = SMALL_MAP_END if len(out) <= dt.shared_tree.FULL_MAP_MAX_CHARS else BIG_MAP_END
+    return (f"Full map: {len(out.splitlines()):,} lines, "
+            f"about {dt.shared_tree.round_two_digits(tokens):,} tokens.{end}")
+
+
+def split_full_map(out):
+    """Return (the output lines without a last full map line, that line or "")."""
+    lines = out.splitlines()
+    if lines and lines[-1].startswith("Full map: "):
+        return lines[:-1], lines[-1]
+    return lines, ""
 
 
 def tree_of(name, files):
@@ -338,16 +369,23 @@ class SameLinesTests(WalkTest):
     def test_only_the_token_parts_differ(self):
         demo = self.demo()
         write_files(demo, {rel: "abc" for rel in ones("big/", 41)})
-        for options in ([], ["-a"], ["-d"], ["-L", "1"], ["--max-lines", "0"],
-                        ["--max-lines", "3"], ["--max-lines", "6"]):
+        # options: whether the line budget hides something, so a full map line ends the notes
+        cases = {(): True, ("-a",): True, ("-d",): False, ("-L", "1"): False,
+                 ("--max-lines", "0"): False, ("--max-lines", "3"): True,
+                 ("--max-lines", "6"): True}
+        for options, hidden in cases.items():
             with self.subTest(options=options):
                 code, plain, _ = run_main(demo, *options)
                 tokens_code, with_tokens, _ = run_main(demo, *options, "--tokens")
                 self.assertEqual((code, tokens_code), (0, 0))
                 self.assertNotIn("~", plain)
                 self.assertIn("~", with_tokens)
-                self.assertEqual([without_tokens(line) for line in with_tokens.splitlines()],
-                                 plain.splitlines())
+                # The full map line gives the size of each run's own full map,
+                # so its numbers differ. Both runs have it in the same cases.
+                plain_lines, plain_map = split_full_map(plain)
+                token_lines, token_map = split_full_map(with_tokens)
+                self.assertEqual((bool(plain_map), bool(token_map)), (hidden, hidden))
+                self.assertEqual([without_tokens(line) for line in token_lines], plain_lines)
 
     def test_in_memory_trees(self):
         files = {f"d{index:03d}/{name}": 7 for index in range(250) for name in ("x", "y")}
@@ -758,16 +796,15 @@ class NoteTests(WalkTest):
         self.assertEqual(plain_tree, ["proj/ (1 file)", "  ok.txt"])
         self.assertEqual(plain_notes[1], "Not listed: 1 binary, 1 unreadable.")
 
-    def test_hint_only_when_something_is_folded_or_summed_up(self):
+    def test_last_note_only_when_something_is_hidden(self):
         write_files(self.root / "small", {"a.txt": "x", "sub/b.txt": "x", "sub/c.txt": "x"})
         _, notes = self.tree(self.root / "small")
-        self.assertFalse(any("To see" in line for line in notes))
+        self.assertFalse(any("To see" in line or "Full map" in line for line in notes))
         _, notes = self.tree(self.root / "small", "-L", "1")
-        self.assertEqual(notes[-1], "To see inside a folded folder, run dir-tree on that folder.")
+        self.assertEqual(notes[-1], FOLDED_HINT)
         write_files(self.root / "wide", {f"f{index}.txt": "x" for index in range(6)})
         _, notes = self.tree(self.root / "wide", "--max-lines", "4")
-        self.assertEqual(notes[-1],
-                         'To see what "+N more" hides, raise --max-lines (0 means no limit).')
+        self.assertEqual(notes[-1], expected_full_map(self.root / "wide", "--max-lines", "4"))
 
     def test_ratio_comes_from_the_constant(self):
         write_files(self.root / "proj", {"a.txt": "x" * 30})
@@ -783,6 +820,112 @@ class NoteTests(WalkTest):
         self.assertTrue(text.endswith("libs/repo09 (1), +2 more"))
         self.assertEqual(dt.skipped_folders_text({"build": 1, "__pycache__": 190, "venv": 1}),
                          "__pycache__ (190), build (1), venv (1)")
+
+
+class FullMapTests(WalkTest):
+    """The last note when the line budget hides part of the tree: how big the full map is."""
+
+    def big_folder(self):
+        """Write proj/big with 41 files of 3 characters (over the 40-entry rule); return proj."""
+        project = self.root / "proj"
+        write_files(project, {rel: "abc" for rel in ones("big/", 41)})
+        return project
+
+    def mixed_project(self):
+        """big/ (41 files) and many/ (41 folders) fold by the budget; src/sub/deep/ is level 2."""
+        project = self.big_folder()
+        write_files(project, {f"many/d{index:02d}/a.txt": "abc" for index in range(41)})
+        write_files(project, {"src/sub/deep/x.txt": "abc", "src/sub/deep/y.txt": "abc",
+                              "src/a.txt": "abc"})
+        return project
+
+    def assert_full_map(self, folder, *options):
+        """The run ends with the full map line of a real --max-lines 0 run with the same options.
+
+        No other note gives a hint. Returns (tree lines, note lines).
+        """
+        tree, notes = self.tree(folder, *options)
+        self.assertEqual(notes[-1], expected_full_map(folder, *options))
+        self.assertEqual([note for note in notes if note.startswith("Full map")], notes[-1:])
+        for note in notes:
+            for text in ("To see inside", "+N more", "raise --max-lines"):
+                self.assertNotIn(text, note)
+        return tree, notes
+
+    def assert_no_full_map(self, notes):
+        self.assertFalse(any("Full map" in note for note in notes), notes)
+
+    def test_nothing_hidden_keeps_the_notes(self):
+        tree, notes = self.tree(self.demo())
+        self.assertEqual(tree, DEMO_TREE)
+        self.assertEqual(notes, ["Listing: folder walk.",
+                                 "Not listed: 1 binary. Folders not scanned: node_modules (1)."])
+
+    def test_hidden_only_by_level_keeps_the_hint(self):
+        for options in (["-L", "1"], ["-L", "1", "--tokens"], ["-L", "1", "-d"]):
+            with self.subTest(options=options):
+                _, notes = self.tree(self.demo(), *options)
+                self.assertEqual(notes[-1], FOLDED_HINT)
+                self.assert_no_full_map(notes)
+
+    def test_folded_by_the_budget_suggests_max_lines_0(self):
+        tree, notes = self.assert_full_map(self.big_folder())
+        self.assertEqual(tree, ["proj/ (41 files)", "  big/ (41 files, folded)"])
+        # The full output: 2 tree lines, 41 file lines, the blank line and the
+        # Listing note, so 45 lines. Counted as token-calc does (an indent
+        # counts as 1 character), they have 467 characters: 156 tokens.
+        self.assertEqual(notes, [
+            "Listing: folder walk.",
+            "Full map: 45 lines, about 160 tokens. To see it all, run again with --max-lines 0."])
+
+    def test_too_big_for_one_run(self):
+        with mock.patch.object(dt.shared_tree, "FULL_MAP_MAX_CHARS", 100):
+            _, notes = self.assert_full_map(self.big_folder())
+        self.assertEqual(notes[-1], "Full map: 45 lines, about 160 tokens. Too big for one run: "
+                                    "run dir-tree on the folder you need.")
+
+    def test_summed_up_root_lines(self):
+        write_files(self.root / "wide", {f"f{index}.txt": "x" for index in range(6)})
+        tree, notes = self.assert_full_map(self.root / "wide", "--max-lines", "4")
+        self.assertEqual(tree[-1], "  +4 more files")
+        self.assertEqual(notes, [
+            "Listing: folder walk.",
+            "Full map: 9 lines, about 29 tokens. To see it all, run again with --max-lines 0."])
+
+    def test_folded_and_summed_up(self):
+        files = {**ones("big/", 41), **ones("", 300)}
+        write_files(self.root / "proj", {rel: "abc" for rel in files})
+        tree, notes = self.assert_full_map(self.root / "proj")
+        self.assertEqual((tree[1], tree[-1]), ("  big/ (41 files, folded)", "  +103 more files"))
+        self.assertEqual(len(notes), 2)
+
+    def test_numbers_follow_the_other_options(self):
+        project = self.mixed_project()
+        for options in (["--tokens"], ["-d"], ["-d", "--tokens"], ["-a"], ["-L", "2"],
+                        ["-L", "2", "--tokens"], ["-L", "2", "-d"], ["--max-lines", "30"]):
+            with self.subTest(options=options):
+                self.assert_full_map(project, *options)
+
+    def test_level_2_with_folding_by_the_budget(self):
+        project = self.mixed_project()
+        tree, _ = self.assert_full_map(project, "-L", "2")
+        self.assertIn("  big/ (41 files, folded)", tree)        # the 40-entry rule
+        self.assertIn("    sub/deep/ (2 files, folded)", tree)  # -L 2
+        # The full map is the -L 2 --max-lines 0 output: big/ opens, sub/deep/
+        # stays folded, so that output ends with the hint.
+        code, full, _ = run_main(project, "-L", "2", "--max-lines", "0")
+        self.assertEqual(code, 0)
+        self.assertIn("    sub/deep/ (2 files, folded)", full.splitlines())
+        self.assertEqual(full.splitlines()[-1], FOLDED_HINT)
+
+    def test_max_lines_0_has_no_full_map_line(self):
+        project = self.mixed_project()
+        for options, notes_expected in (([], ["Listing: folder walk."]),
+                                        (["-d"], ["Listing: folder walk."]),
+                                        (["-L", "2"], ["Listing: folder walk.", FOLDED_HINT])):
+            with self.subTest(options=options):
+                _, notes = self.tree(project, "--max-lines", "0", *options)
+                self.assertEqual(notes, notes_expected)
 
 
 class MarkerTests(unittest.TestCase):

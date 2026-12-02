@@ -54,7 +54,8 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/dir_tree.py" "<folder>"
   - `Listing:` how files were found. `git, follows .gitignore` in a git repo; `folder walk` outside git, which skips node_modules, build, dist, .venv, `__pycache__` and similar folders; `all files, no filters` with `-a`.
   - `Not listed:` binary files and unreadable files or folders that were left out.
   - `Folders not scanned:` skipped folders and how many of each, for example build or dependency folders in a folder walk, nested git repos, or .git with `-a`.
-  - A last line says how to see what is folded or summed up, when something is.
+  - `Full map: N lines, about T tokens.`: the line budget hid part of the tree. N and T are the size of what the same command prints with `--max-lines 0`. When you need the hidden part: if the line says `run again with --max-lines 0`, do that and keep the other options; if it says `Too big for one run` (over 25,000 characters, more than Claude Code can safely pass to the model in full), run dir-tree on the folder you need.
+  - Without a `Full map` line, `To see inside a folded folder, ...` means that only `-L` folded folders, so `--max-lines 0` would not show more.
 
 With `--tokens`, the lines also show estimated tokens (`~T`):
 
@@ -71,7 +72,7 @@ With `--tokens`, the lines also show estimated tokens (`~T`):
 ## Tips
 
 - In an unfamiliar project, run it first. Then read only the files you need.
-- To see inside a folded folder, run it on that folder, for example `"src/api"`. This is better than raising `--max-lines` for the whole repo.
+- To see inside one folded folder, run it on that folder, for example `"src/api"`. Run it again on the whole folder with `--max-lines 0` only when the `Full map` line suggests it.
 - For a quick look at a big repo, use `-d` or `-L 2`.
 - `-a` also shows ignored files, build and dependency folders, and binary files. It can be slow on big folders.
 - Do not pipe the output into `head` or `tail`. Use `-L` or `--max-lines` instead.

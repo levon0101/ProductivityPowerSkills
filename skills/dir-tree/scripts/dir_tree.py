@@ -15,6 +15,8 @@ Each line is a folder with its file count, or a file. A folder that holds
 only one folder or only one file is joined with it on one line, for example
 "docs/guide.md". To keep the map under the line budget (default 200 lines),
 big folders are folded: they show their totals but not their content.
+When the budget hides part of the map, the last note gives the size of the
+full map (--max-lines 0) and what to run next.
 Markers point at key files and folders: [entry], [config], [docs] and
 [tests].
 
@@ -63,10 +65,10 @@ from pps_shared.files import LISTING_LABELS, extension_of, list_folder, path_pro
 from pps_shared.tokens import CHARS_PER_TOKEN, check_file, file_kind  # noqa: E402
 from pps_shared.tree import (  # noqa: E402, F401
     DEFAULT_MAX_LINES, MAX_FOLDER_ENTRIES, FileNode, FolderNode, Plan, Row, TreeText, add_file,
-    display_name, hint_text, left_out_text, name_key, open_folders, plan_root, plural,
-    root_label, skipped_folders_text, split_root)
+    display_name, full_map_text, hint_text, left_out_text, name_key, open_folders, plan_root,
+    plural, root_label, skipped_folders_text, split_root)
 
-TOOL_NAME = "dir-tree"    # the hint about folded folders tells the user to run it
+TOOL_NAME = "dir-tree"    # the hint and the full map line tell the user to run it
 
 # Markers at the end of a line. Names match case-insensitively; "*" stands for
 # any text. "file" rules check file names, "folder" rules check folder names.
@@ -96,7 +98,9 @@ output:
   estimated tokens. A folder with only one folder or one file inside is
   joined with it on one line. A folded folder shows its totals only; run the
   script on that folder to see inside it. Markers: [entry] entry point,
-  [config] project or build file, [docs] docs, [tests] test folder.
+  [config] project or build file, [docs] docs, [tests] test folder. When
+  the line budget hides part of the map, the last note tells how big the
+  full map is and what to run next.
 
 finding files:
   In a git work tree the list comes from "git ls-files", so .gitignore is
@@ -284,8 +288,12 @@ def render_tree(label: str, root: FolderNode, plan: Plan, tokens: bool) -> List[
     return shared_tree.render_tree(root_text(label, root, tokens), plan, tree_text(tokens))
 
 
-def note_lines(scan: Scan, plan: Plan, tokens: bool) -> List[str]:
-    """The notes after the tree: how files were listed, what was left out, hints."""
+def note_lines(scan: Scan, plan: Plan, tokens: bool, full_map: str = "") -> List[str]:
+    """The notes after the tree: how files were listed, what was left out, and a last note.
+
+    The last note is full_map when it is given (the line budget hid part of
+    the tree), else the hint about folded folders when -L folded some.
+    """
     label = LISTING_LABELS.get(scan.method, scan.method)
     listing = f"Listing: {label}."
     if tokens:
@@ -296,15 +304,40 @@ def note_lines(scan: Scan, plan: Plan, tokens: bool) -> List[str]:
                              scan.skipped_folders)
     if left_out:
         lines.append(left_out)
-    hint = hint_text(plan, TOOL_NAME)
-    if hint:
-        lines.append(hint)
+    last = full_map or hint_text(plan, TOOL_NAME)
+    if last:
+        lines.append(last)
     return lines
 
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+
+def planned_tree(scan: Scan, label: str, args: argparse.Namespace,
+                 max_lines: int) -> Tuple[List[str], Plan]:
+    """The tree lines for this line budget, with the other options from args, and the plan."""
+    plan = plan_root(scan.root, args.dirs_only, max_lines)
+    open_folders(plan, args.dirs_only, max_lines, args.level)
+    return render_tree(label, scan.root, plan, args.tokens), plan
+
+
+def report_lines(scan: Scan, label: str, args: argparse.Namespace) -> List[str]:
+    """Every output line: the tree, a blank line and the notes.
+
+    When the line budget hid part of the tree, the last note is the full map
+    line: how big the output of the same command with --max-lines 0 is. The
+    budget hid something when that output's tree has more lines.
+    """
+    tree, plan = planned_tree(scan, label, args, args.max_lines)
+    full_map = ""
+    if args.max_lines and (plan.folded or plan.summed_up):   # else the full tree is the same
+        full_tree, full_plan = planned_tree(scan, label, args, 0)
+        if len(full_tree) > len(tree):   # not when only -L folded folders
+            full_lines = full_tree + [""] + note_lines(scan, full_plan, args.tokens)
+            full_map = full_map_text(full_lines, TOOL_NAME)
+    return tree + [""] + note_lines(scan, plan, args.tokens, full_map)
+
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the tool and return the exit code."""
@@ -322,10 +355,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except (OSError, OverflowError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    plan = plan_root(scan.root, args.dirs_only, args.max_lines)
-    open_folders(plan, args.dirs_only, args.max_lines, args.level)
-    lines = (render_tree(root_label(path), scan.root, plan, args.tokens) + [""]
-             + note_lines(scan, plan, args.tokens))
+    lines = report_lines(scan, root_label(path), args)
     if not print_report("\n".join(lines)):
         return 1  # the reader closed the pipe early: stop quietly
     return 0

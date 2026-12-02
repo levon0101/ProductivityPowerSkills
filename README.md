@@ -54,7 +54,7 @@ ProductivityPowerSkills/ (22 files)
   README.md [docs]
 ```
 
-A folded folder shows only its totals. To see inside it, run dir-tree on that folder. With `--tokens`, each line also shows estimated tokens, for example `src/ (12 files, ~30k)` or `main.py ~300`. These are offline estimates, as in token-calc.
+A folded folder shows only its totals. To see inside it, run dir-tree on that folder. When the line budget hides part of the tree, the last note gives the size of the full map and the next step: run again with `--max-lines 0`, or run dir-tree on one folder if the full map is too big. With `--tokens`, each line also shows estimated tokens, for example `src/ (12 files, ~30k)` or `main.py ~300`. These are offline estimates, as in token-calc.
 
 ### cs-tree
 

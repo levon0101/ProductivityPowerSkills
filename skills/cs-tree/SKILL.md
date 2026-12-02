@@ -52,7 +52,8 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/cs_tree.py" "<folder>"
   - `Not listed:` generated files (see Limits) and unreadable files. `Folders not scanned:` skipped folders, such as obj and bin in a folder walk.
   - `Members not shown for N files`: those files kept their one-line form, to stay within the budget.
   - `Braces did not balance in N files`: the reader could not follow these files to the end, so their types may be incomplete.
-  - A last line says how to see what is folded or summed up, when something is.
+  - `Full map: N lines, about T tokens.`: the line budget hid part of the map. N and T are the size of what the same command prints with `--max-lines 0`. When you need the hidden part: if the line says `run again with --max-lines 0`, do that and keep the other options; if it says `Too big for one run` (over 25,000 characters, more than Claude Code can safely pass to the model in full), run cs-tree on the folder you need.
+  - Without a `Full map` line, `To see inside a folded folder, ...` means that only `-L` folded folders, so `--max-lines 0` would not show more.
 
 ## When to add --members
 
@@ -63,7 +64,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/cs_tree.py" "<folder>"
 ## Tips
 
 - In an unfamiliar C# project, run it first. Then read only the files you need.
-- To see inside a folded folder, run it on that folder. This is better than raising `--max-lines` for the whole repo.
+- To see inside one folded folder, run it on that folder. Run it again on the whole folder with `--max-lines 0` only when the `Full map` line suggests it.
 - For a quick look at a big solution, use `-L 2`.
 - For files that are not C# (config, docs, scripts), use dir-tree.
 - Do not pipe the output into `head` or `tail`. Use `-L` or `--max-lines` instead.

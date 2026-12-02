@@ -7,16 +7,19 @@ Standard library only. Every tree is built in memory, so no files are needed.
 The skills' own tests check their full output (dir-tree's tests also cover
 the merging, ordering and folding rules); these tests check what the shared
 API gives a skill: its own line text, extra lines under file lines, the shown
-rows in output order, the tool name in the hint, and data on a file.
+rows in output order, the tool name in the hint, data on a file, and the
+full map line (its rounding, its token rule and its size limit).
 """
 
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pps_shared import tree  # noqa: E402  (needs the path set above)
+from pps_shared import tokens as pps_tokens  # noqa: E402  (needs the path set above)
+from pps_shared import tree  # noqa: E402
 from pps_shared.tree import INDENT  # noqa: E402
 
 # A small C# project. Values are token counts.
@@ -223,35 +226,124 @@ class ShownRowsTests(unittest.TestCase):
 
 
 class HintTests(unittest.TestCase):
-    """cs-tree need 3: the hint names the tool to run on a folded folder."""
+    """cs-tree need 3: the hint names the tool to run on a folded folder.
+
+    The skills show the hint only when the line budget hid nothing, so only
+    folders folded by -L are left for it. What the budget hides is told by
+    the full map line instead (FullMapTests).
+    """
+
+    FOLDED = "To see inside a folded folder, run {} on that folder."
 
     def test_tool_name_in_the_folded_hint(self):
         plan = plan_of(tree_of("proj", PROJECT), level=1)
         self.assertTrue(plan.folded and not plan.summed_up)
-        self.assertEqual(tree.hint_text(plan, "dir-tree"),
-                         "To see inside a folded folder, run dir-tree on that folder.")
-        self.assertEqual(tree.hint_text(plan, "cs-tree"),
-                         "To see inside a folded folder, run cs-tree on that folder.")
+        for tool in ("dir-tree", "cs-tree"):
+            with self.subTest(tool=tool):
+                self.assertEqual(tree.hint_text(plan, tool), self.FOLDED.format(tool))
 
-    def test_hint_for_folded_and_summed_up(self):
-        # Moved from dir-tree's NoteTests when hint_text moved to pps_shared.
+    def test_folded_and_summed_up_gives_only_the_folded_hint(self):
         plan = plan_of(tree_of("root", {**ones("A/", 3), **ones("B/", 3), **ones("", 5)}),
                        max_lines=5)
         self.assertTrue(plan.folded and plan.summed_up)
-        self.assertIn("folded folder", tree.hint_text(plan, "dir-tree"))
-        self.assertIn("+N more", tree.hint_text(plan, "dir-tree"))
-        for tool in ("dir-tree", "cs-tree"):
-            with self.subTest(tool=tool):
-                self.assertEqual(tree.hint_text(plan, tool),
-                                 f"To see inside a folded folder, run {tool} on that folder; "
-                                 'to see what "+N more" hides, raise --max-lines.')
+        self.assertEqual(tree.hint_text(plan, "dir-tree"), self.FOLDED.format("dir-tree"))
+        self.assertNotIn("+N more", tree.hint_text(plan, "dir-tree"))
 
-    def test_summed_up_only_and_nothing_hidden(self):
+    def test_summed_up_only_gives_no_hint(self):
         plan = plan_of(tree_of("root", ones("", 6)), max_lines=4)
         self.assertTrue(plan.summed_up and not plan.folded)
-        self.assertEqual(tree.hint_text(plan, "cs-tree"),
-                         'To see what "+N more" hides, raise --max-lines (0 means no limit).')
-        self.assertEqual(tree.hint_text(plan_of(tree_of("proj", PROJECT)), "cs-tree"), "")
+        self.assertEqual(tree.hint_text(plan, "cs-tree"), "")
+
+    def test_nothing_hidden_gives_no_hint(self):
+        plan = plan_of(tree_of("proj", PROJECT))
+        self.assertFalse(plan.folded or plan.summed_up)
+        self.assertEqual(tree.hint_text(plan, "cs-tree"), "")
+
+
+class RoundingTests(unittest.TestCase):
+    """Token numbers on the full map line: 2 significant digits, round half up."""
+
+    def test_examples_from_the_task(self):
+        examples = {7: 7, 99: 99, 149: 150, 3449: 3400, 3456: 3500, 38912: 39000,
+                    305123: 310000, 999999: 1000000}
+        for count, rounded in examples.items():
+            with self.subTest(count=count):
+                self.assertEqual(tree.round_two_digits(count), rounded)
+
+    def test_edges(self):
+        examples = {0: 0, 1: 1, 100: 100, 104: 100, 105: 110, 994: 990, 995: 1000,
+                    1049: 1000, 1050: 1100, 99499: 99000, 99500: 100000, 12345678: 12000000}
+        for count, rounded in examples.items():
+            with self.subTest(count=count):
+                self.assertEqual(tree.round_two_digits(count), rounded)
+
+
+class FullMapTests(unittest.TestCase):
+    """full_map_text: the size of the full output and what to run next."""
+
+    SMALL_END = " To see it all, run again with --max-lines 0."
+    BIG_END = " Too big for one run: run {} on the folder you need."
+
+    def test_small_map(self):
+        lines = ["proj/ (2 files)", "  a.txt", "  b.txt", "", "Listing: folder walk."]
+        # The text with its newlines has 55 characters. Each 2-space indent is
+        # a run of blanks and counts as 1, so 53 are counted: 53 / 3 = 17.7,
+        # which rounds to 18 tokens.
+        self.assertEqual(tree.full_map_text(lines, "dir-tree"),
+                         "Full map: 5 lines, about 18 tokens. To see it all, run again with "
+                         "--max-lines 0.")
+
+    def test_thousands_commas(self):
+        lines = ["x" * 99] * 1200   # 120,000 characters with the newlines: 40,000 tokens
+        self.assertEqual(tree.full_map_text(lines, "dir-tree"),
+                         "Full map: 1,200 lines, about 40,000 tokens."
+                         + self.BIG_END.format("dir-tree"))
+
+    def test_boundary_between_small_and_big(self):
+        self.assertEqual(tree.FULL_MAP_MAX_CHARS, 25_000)
+        lines = ["x" * 99] * 250    # 250 lines of 100 characters with the newline
+        self.assertEqual(len("\n".join(lines) + "\n"), tree.FULL_MAP_MAX_CHARS)
+        # 25,000 / 3 = 8,333 tokens, which rounds to 8,300.
+        self.assertEqual(tree.full_map_text(lines, "cs-tree"),
+                         "Full map: 250 lines, about 8,300 tokens." + self.SMALL_END)
+        lines[0] += "x"             # one character more
+        self.assertEqual(tree.full_map_text(lines, "cs-tree"),
+                         "Full map: 250 lines, about 8,300 tokens. Too big for one run: run "
+                         "cs-tree on the folder you need.")
+
+    def test_limit_is_read_when_called(self):
+        lines = ["proj/ (2 files)", "  a.txt", "  b.txt", "", "Listing: folder walk."]
+        with mock.patch.object(tree, "FULL_MAP_MAX_CHARS", 54):   # the text has 55 characters
+            self.assertTrue(tree.full_map_text(lines, "dir-tree").endswith(
+                self.BIG_END.format("dir-tree")))
+        with mock.patch.object(tree, "FULL_MAP_MAX_CHARS", 55):
+            self.assertTrue(tree.full_map_text(lines, "dir-tree").endswith(self.SMALL_END))
+
+    def test_non_ascii_characters_use_their_own_ratio(self):
+        lines = ["папка/ (1 file)", "  файл.txt", "", "Listing: folder walk."]
+        # 50 characters; the indent counts as 1, so 49 are counted: 9 Cyrillic
+        # letters and 40 ASCII characters. 40 / 3 + 9 / 1.5 = 19.3, so 19
+        # tokens (49 / 3 would give 16).
+        self.assertEqual(tree.full_map_text(lines, "dir-tree"),
+                         "Full map: 4 lines, about 19 tokens." + self.SMALL_END)
+
+    def test_limit_counts_characters_not_bytes(self):
+        lines = ["é" * 49]          # 50 characters, but 99 bytes in UTF-8
+        with mock.patch.object(tree, "FULL_MAP_MAX_CHARS", 50):
+            # 49 / 1.5 + 1 / 3 = 33 tokens
+            self.assertEqual(tree.full_map_text(lines, "dir-tree"),
+                             "Full map: 1 line, about 33 tokens." + self.SMALL_END)
+
+    def test_same_count_as_the_token_calc_rule(self):
+        # Indents, blanks and non-ASCII letters: the counts must be token-calc's.
+        lines = ["    " + "é" * (index % 7) + f"file  {index:04d}.txt" for index in range(900)]
+        lines += ["", "Listing: folder walk."]
+        counter = pps_tokens.CharCounter()
+        counter.add("\n".join(lines) + "\n")
+        expected = pps_tokens.estimate_tokens(counter.ascii_chars, counter.other_chars)
+        self.assertGreater(expected, 1000)
+        self.assertIn(f", about {tree.round_two_digits(expected):,} tokens.",
+                      tree.full_map_text(lines, "dir-tree"))
 
 
 class FileDataTests(unittest.TestCase):

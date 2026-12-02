@@ -14,9 +14,14 @@ first; those that do not fit are summed up on one "+N more folders" and one
 a folder with more than MAX_FOLDER_ENTRIES lines stays folded. A budget of 0
 means no limit.
 
+The last note after the tree: when the line budget hid part of the tree,
+full_map_text says how big the full output is (the same command with a
+budget of 0) and what to run next. Otherwise hint_text points at the folders
+that -L folded, if any.
+
 Usage:
-    from pps_shared.tree import (FileNode, FolderNode, TreeText, add_file,
-                                 open_folders, plan_root, render_tree, shown_rows)
+    from pps_shared.tree import (FileNode, FolderNode, TreeText, add_file, full_map_text,
+                                 hint_text, open_folders, plan_root, render_tree, shown_rows)
     root = FolderNode("proj")
     add_file(root, "src/main.py", FileNode("main.py"))
     plan = plan_root(root, dirs_only=False, max_lines=200)
@@ -25,6 +30,10 @@ Usage:
     lines = render_tree("proj/ (1 file)", plan, text)
     for row, depth in shown_rows(plan):   # the same rows, in output order
         ...
+    # The last note. Plan and render the same tree again with max_lines=0.
+    # When that tree has more lines, the budget hid something: the last note
+    # is the full map line, made from every line of that full output.
+    last = full_map_text(full_lines, "dir-tree") if hidden else hint_text(plan, "dir-tree")
 """
 
 from collections import deque
@@ -32,10 +41,20 @@ from dataclasses import dataclass, field
 from pathlib import PurePath
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
+from .tokens import CharCounter, estimate_tokens
+
 DEFAULT_MAX_LINES = 200   # line budget for the tree; the notes after it do not count
 MAX_FOLDER_ENTRIES = 40   # a folder with more lines than this stays folded (not with a budget of 0)
 MAX_NOTE_FOLDERS = 10     # folder names shown on the "Folders not scanned" note
 INDENT = "  "             # added per level
+
+# Full map size limit. Last checked: 2026-12-01.
+# Claude Code passes up to about 30,000 characters of one command's output to
+# the model whole. Above that, it saves the output to a file, and the model
+# sees only a 2 KB preview. The lower number leaves room, for example for
+# CRLF line ends on Windows. A full map up to this size can be shown in one
+# run; a bigger one is better read one folder at a time.
+FULL_MAP_MAX_CHARS = 25_000
 
 # Control characters, such as a newline in a file name, would break the layout.
 _CONTROL_CHARS = {code: "?" for code in [*range(0x20), 0x7F]}
@@ -341,16 +360,44 @@ def left_out_text(counts: Sequence[Tuple[str, int]], skipped: Dict[str, int]) ->
 
 
 def hint_text(plan: Plan, tool: str) -> str:
-    """How to see what is folded or summed up, or "" when nothing is hidden.
+    """How to see inside a folded folder, or "" when no folder is folded.
 
-    tool is the skill's name, such as "dir-tree": the hint tells the user to
-    run it on a folded folder.
+    The skills use it only when the line budget hid nothing (otherwise the
+    full map line takes its place), so the folded folders here are the ones
+    that -L folded. tool is the skill's name, such as "dir-tree": the hint
+    tells the user to run it on a folded folder.
     """
-    folded = f"To see inside a folded folder, run {tool} on that folder"
-    if plan.folded and plan.summed_up:
-        return f'{folded}; to see what "+N more" hides, raise --max-lines.'
     if plan.folded:
-        return f"{folded}."
-    if plan.summed_up:
-        return 'To see what "+N more" hides, raise --max-lines (0 means no limit).'
+        return f"To see inside a folded folder, run {tool} on that folder."
     return ""
+
+
+def round_two_digits(count: int) -> int:
+    """Round a count to 2 significant digits, half up: 149 -> 150, 3,456 -> 3,500.
+
+    Counts under 100 stay as they are.
+    """
+    if count < 100:
+        return count
+    step = 10 ** (len(str(count)) - 2)
+    return (count + step // 2) // step * step
+
+
+def full_map_text(full_lines: Sequence[str], tool: str) -> str:
+    """The note that tells how big the full map is and what to run next.
+
+    full_lines is every line of the full output: what the same command prints
+    with --max-lines 0 (the tree lines, the blank line and the notes). Tokens
+    are token-calc's estimate of that text, rounded to 2 digits. When the text
+    has at most FULL_MAP_MAX_CHARS characters, the note says to run again with
+    --max-lines 0; otherwise it says to run tool, such as "dir-tree", on the
+    folder that is needed.
+    """
+    text = "\n".join(full_lines) + "\n"
+    counter = CharCounter()
+    counter.add(text)
+    tokens = round_two_digits(estimate_tokens(counter.ascii_chars, counter.other_chars))
+    size = f"Full map: {plural(len(full_lines), 'line')}, about {tokens:,} tokens."
+    if len(text) <= FULL_MAP_MAX_CHARS:
+        return f"{size} To see it all, run again with --max-lines 0."
+    return f"{size} Too big for one run: run {tool} on the folder you need."

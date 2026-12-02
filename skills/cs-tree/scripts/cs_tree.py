@@ -19,6 +19,8 @@ not follow the folder. With --members, each type gets a line of its own, with
 its constructors, methods, properties, indexers and events below it. Private
 members and fields are never shown. Big folders are folded to stay within
 the line budget (default 200 lines), as in dir-tree.
+When the budget hides part of the map, the last note gives the size of the
+full map (--max-lines 0) and what to run next.
 
 Generated code is skipped unless -a is given: files below a folder named obj,
 bin or Migrations, names ending in .Designer.cs, .g.cs, .g.i.cs or
@@ -69,10 +71,10 @@ from pps_shared.files import LISTING_LABELS, list_folder, path_problem  # noqa: 
 from pps_shared.tokens import SNIFF_BYTES, sniff_encoding  # noqa: E402
 from pps_shared.tree import (  # noqa: E402
     DEFAULT_MAX_LINES, INDENT, FileNode, FolderNode, Plan, Row, TreeText, add_file,
-    display_name, hint_text, left_out_text, open_folders, plan_root, plural, render_tree,
-    root_label, shown_rows)
+    display_name, full_map_text, hint_text, left_out_text, open_folders, plan_root, plural,
+    render_tree, root_label, shown_rows)
 
-TOOL_NAME = "cs-tree"          # the hint about folded folders tells the user to run it
+TOOL_NAME = "cs-tree"          # the hint and the full map line tell the user to run it
 MAX_TYPES_PER_LINE = 30        # types on a file line; the rest are summed up as "+N more types"
 MAX_ENUM_VALUES = 20           # enum values on a --members line
 MAX_NOTE_FILES = 5             # file paths on the note about braces
@@ -94,7 +96,9 @@ output:
   follow the folder. With --members, each type gets its own line, and below
   it its constructors, methods, properties, indexers and events. Private
   members and fields are not shown. A folded folder shows its totals only;
-  run the script on that folder to see inside it.
+  run the script on that folder to see inside it. When the line budget
+  hides part of the map, the last note tells how big the full map is and
+  what to run next.
 
 generated code (shown only with -a):
   Files below a folder named obj, bin or Migrations; names ending in
@@ -415,8 +419,12 @@ def unbalanced_text(paths: Sequence[str]) -> str:
             f"incomplete: {shown}.")
 
 
-def note_lines(scan: Scan, plan: Plan, members_skipped: int) -> List[str]:
-    """The notes after the tree, each only when it applies."""
+def note_lines(scan: Scan, plan: Plan, members_skipped: int, full_map: str = "") -> List[str]:
+    """The notes after the tree, each only when it applies.
+
+    The last note is full_map when it is given (the line budget hid part of
+    the map), else the hint about folded folders when -L folded some.
+    """
     lines = [f"Listing: {LISTING_LABELS.get(scan.method, scan.method)}."]
     left_out = left_out_text(
         (("generated (shown with -a)", scan.generated), ("unreadable", scan.unreadable)),
@@ -425,18 +433,47 @@ def note_lines(scan: Scan, plan: Plan, members_skipped: int) -> List[str]:
         lines.append(left_out)
     if members_skipped:
         lines.append(f"Members not shown for {plural(members_skipped, 'file')}, to stay within "
-                     "--max-lines. Run cs-tree on a smaller folder, or raise --max-lines.")
+                     "--max-lines.")
     if scan.unbalanced:
         lines.append(unbalanced_text(scan.unbalanced))
-    hint = hint_text(plan, TOOL_NAME)
-    if hint:
-        lines.append(hint)
+    last = full_map or hint_text(plan, TOOL_NAME)
+    if last:
+        lines.append(last)
     return lines
 
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+
+def planned_tree(scan: Scan, label: str, args: argparse.Namespace,
+                 max_lines: int) -> Tuple[List[str], Plan, int]:
+    """The tree lines for this line budget, the plan, and how many files lost their members.
+
+    The other options (-L, --members) come from args.
+    """
+    plan = plan_root(scan.root, False, max_lines)
+    open_folders(plan, False, max_lines, args.level)
+    tree, members_skipped = tree_lines(label, scan.root, plan, max_lines, args.members)
+    return tree, plan, members_skipped
+
+
+def report_lines(scan: Scan, label: str, args: argparse.Namespace) -> List[str]:
+    """Every output line: the tree, a blank line and the notes.
+
+    When the line budget hid part of the map, the last note is the full map
+    line: how big the output of the same command with --max-lines 0 is. The
+    budget hid something when that output's tree has more lines.
+    """
+    tree, plan, members_skipped = planned_tree(scan, label, args, args.max_lines)
+    full_map = ""
+    if args.max_lines and (plan.folded or plan.summed_up or members_skipped):
+        full_tree, full_plan, _ = planned_tree(scan, label, args, 0)   # every file gets members
+        if len(full_tree) > len(tree):   # not when only -L folded folders
+            full_lines = full_tree + [""] + note_lines(scan, full_plan, 0)
+            full_map = full_map_text(full_lines, TOOL_NAME)
+    return tree + [""] + note_lines(scan, plan, members_skipped, full_map)
+
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the tool and return the exit code."""
@@ -454,11 +491,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except (OSError, OverflowError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    plan = plan_root(scan.root, False, args.max_lines)
-    open_folders(plan, False, args.max_lines, args.level)
-    tree, members_skipped = tree_lines(root_label(path), scan.root, plan, args.max_lines,
-                                       args.members)
-    lines = tree + [""] + note_lines(scan, plan, members_skipped)
+    lines = report_lines(scan, root_label(path), args)
     if not print_report("\n".join(lines)):
         return 1  # the reader closed the pipe early: stop quietly
     return 0

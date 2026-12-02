@@ -34,9 +34,15 @@ sys.path.insert(0, str(SCRIPT.parent))
 
 import cs_tree as ct  # noqa: E402  (needs the path set above)
 from pps_shared import files as pps_files  # noqa: E402  (the copy in scripts/pps_shared)
+from pps_shared import tokens as pps_tokens  # noqa: E402
+from pps_shared import tree as pps_tree  # noqa: E402  (the module cs_tree uses)
 
 REAL_OPEN = open
 BOX_DRAWING = re.compile("[─-╿]")
+FOLDED_HINT = "To see inside a folded folder, run cs-tree on that folder."
+MEMBERS_NOTE = "Members not shown for {}, to stay within --max-lines."
+SMALL_MAP_END = " To see it all, run again with --max-lines 0."
+BIG_MAP_END = " Too big for one run: run cs-tree on the folder you need."
 
 # A small project: two projects, nested types, a namespace that does not
 # follow its folder, generated files of each kind, and files that are not C#.
@@ -212,6 +218,26 @@ def split_output(out):
     lines = out.splitlines()
     blank = lines.index("")
     return lines[:blank], lines[blank + 1:]
+
+
+def expected_full_map(*args):
+    """The full map line for these arguments, worked out from a real run with --max-lines 0.
+
+    The run gets the same arguments plus --max-lines 0 (the last value wins).
+    Lines are the lines of its output; tokens are counted on its output as
+    token-calc counts a file (CharCounter plus estimate_tokens), then rounded.
+    The ending depends on the size limit in pps_shared.tree, read now, so a
+    test can patch it.
+    """
+    code, out, err = run_main(*args, "--max-lines", "0")
+    if code != 0:
+        raise AssertionError(err)
+    counter = pps_tokens.CharCounter()
+    counter.add(out)
+    tokens = pps_tokens.estimate_tokens(counter.ascii_chars, counter.other_chars)
+    end = SMALL_MAP_END if len(out) <= pps_tree.FULL_MAP_MAX_CHARS else BIG_MAP_END
+    return (f"Full map: {len(out.splitlines()):,} lines, "
+            f"about {pps_tree.round_two_digits(tokens):,} tokens.{end}")
 
 
 def methods(name, count):
@@ -539,10 +565,16 @@ class NoteTests(WalkTest):
             "  B.cs: class B",
             "  C.cs", "    class C", "      void M0()",
         ])
+        # The full map line follows: the --members --max-lines 0 output has 21
+        # tree lines, the blank line and the Listing note. Counted as
+        # token-calc does (an indent counts as 1 character), they have 242
+        # characters: 81 tokens.
         self.assertEqual(notes, [
             "Listing: folder walk.",
-            "Members not shown for 1 file, to stay within --max-lines. Run cs-tree on a smaller "
-            "folder, or raise --max-lines."])
+            MEMBERS_NOTE.format("1 file"),
+            "Full map: 23 lines, about 81 tokens. To see it all, run again with --max-lines 0."])
+        self.assertEqual(notes[-1],
+                         expected_full_map(self.root / "proj", "--members", "--max-lines", "10"))
         tree, notes = self.tree(self.root / "proj", "--members", "--max-lines", "0")
         self.assertEqual(len(tree), 1 + 3 + 4 + 11 + 2)
         self.assertEqual(notes, ["Listing: folder walk."])
@@ -559,19 +591,19 @@ class NoteTests(WalkTest):
             "Listing: folder walk.",
             "Not listed: 1 generated (shown with -a), 1 unreadable. "
             "Folders not scanned: node_modules (1).",
-            "Members not shown for 1 file, to stay within --max-lines. Run cs-tree on a smaller "
-            "folder, or raise --max-lines.",
+            MEMBERS_NOTE.format("1 file"),
             "Braces did not balance in 1 file, so their types may be incomplete: Bad.cs.",
-            "To see inside a folded folder, run cs-tree on that folder.",
+            expected_full_map(self.root / "proj", "--members", "--max-lines", "8"),
         ])
+        self.assertTrue(notes[-1].startswith("Full map: "))
 
-    def test_hint_for_summed_up_lines(self):
+    def test_full_map_for_summed_up_lines(self):
         write_files(self.root / "wide",
                     {f"F{index}.cs": f"class F{index} {{ }}" for index in range(6)})
         tree, notes = self.tree(self.root / "wide", "--max-lines", "4")
         self.assertEqual(tree[-1], "  +4 more files")
-        self.assertEqual(notes[-1],
-                         'To see what "+N more" hides, raise --max-lines (0 means no limit).')
+        self.assertEqual(notes, ["Listing: folder walk.",
+                                 expected_full_map(self.root / "wide", "--max-lines", "4")])
 
 
 class LevelTests(WalkTest):
@@ -601,6 +633,102 @@ class LevelTests(WalkTest):
                     {f"big/F{index:02d}.cs": "class F { }" for index in range(41)})
         tree, _ = self.tree(self.root / "proj")
         self.assertEqual(tree, ["proj/ (41 .cs files)", "  big/ (41 files, folded)"])
+
+
+class FullMapTests(WalkTest):
+    """The last note when the line budget hides part of the map: how big the full map is."""
+
+    def big_folder(self):
+        """Write proj/big with 41 files of one class each (over the 40-entry rule); return proj."""
+        project = self.root / "proj"
+        write_files(project, {f"big/F{index:02d}.cs": "class F { }" for index in range(41)})
+        return project
+
+    def members_project(self):
+        """Three files with 4, 11 and 2 member lines: B's do not fit in --max-lines 10."""
+        project = self.root / "members"
+        write_files(project, {"A.cs": methods("A", 3), "B.cs": methods("B", 10),
+                              "C.cs": methods("C", 1)})
+        return project
+
+    def assert_full_map(self, folder, *options):
+        """The run ends with the full map line of a real --max-lines 0 run with the same options.
+
+        No other note gives a hint. Returns (tree lines, note lines).
+        """
+        tree, notes = self.tree(folder, *options)
+        self.assertEqual(notes[-1], expected_full_map(folder, *options))
+        self.assertEqual([note for note in notes if note.startswith("Full map")], notes[-1:])
+        for note in notes:
+            for text in ("To see inside", "+N more", "raise --max-lines", "smaller folder"):
+                self.assertNotIn(text, note)
+        return tree, notes
+
+    def assert_no_full_map(self, notes):
+        self.assertFalse(any("Full map" in note for note in notes), notes)
+
+    def test_nothing_hidden_keeps_the_notes(self):
+        for options in ([], ["--members"]):
+            with self.subTest(options=options):
+                _, notes = self.tree(self.shop(), *options)
+                self.assertEqual(notes, SHOP_NOTES)
+
+    def test_hidden_only_by_level_keeps_the_hint(self):
+        for options in (["-L", "1"], ["-L", "1", "--members"]):
+            with self.subTest(options=options):
+                _, notes = self.tree(self.shop(), *options)
+                self.assertEqual(notes[-1], FOLDED_HINT)
+                self.assert_no_full_map(notes)
+
+    def test_members_dropped_by_the_budget(self):
+        _, notes = self.assert_full_map(self.members_project(), "--members", "--max-lines", "10")
+        # As in NoteTests, but the root is "members/", 3 characters longer than
+        # "proj/": 245 characters, so 82 tokens.
+        self.assertEqual(notes[-2:], [
+            MEMBERS_NOTE.format("1 file"),
+            "Full map: 23 lines, about 82 tokens. To see it all, run again with --max-lines 0."])
+
+    def test_folded_folder_in_default_mode(self):
+        tree, notes = self.assert_full_map(self.big_folder())
+        self.assertEqual(tree, ["proj/ (41 .cs files)", "  big/ (41 files, folded)"])
+        # The full output: 2 tree lines, 41 file lines, the blank line and the
+        # Listing note, so 45 lines. Counted as token-calc does (an indent
+        # counts as 1 character), they have 758 characters: 253 tokens.
+        self.assertEqual(notes, [
+            "Listing: folder walk.",
+            "Full map: 45 lines, about 250 tokens. To see it all, run again with --max-lines 0."])
+
+    def test_folded_folder_with_members(self):
+        tree, notes = self.assert_full_map(self.big_folder(), "--members")
+        self.assertEqual(tree[1], "  big/ (41 files, folded)")
+        self.assertEqual(len(notes), 2)   # no members note: no shown file lost its members
+
+    def test_too_big_for_one_run(self):
+        with mock.patch.object(pps_tree, "FULL_MAP_MAX_CHARS", 100):
+            _, notes = self.assert_full_map(self.big_folder())
+            self.assertEqual(notes[-1], "Full map: 45 lines, about 250 tokens. Too big for one "
+                                        "run: run cs-tree on the folder you need.")
+            _, notes = self.assert_full_map(self.members_project(), "--members",
+                                            "--max-lines", "10")
+            self.assertTrue(notes[-1].endswith(BIG_MAP_END), notes[-1])
+
+    def test_level_2_with_folding_by_the_budget(self):
+        project = self.big_folder()
+        write_files(project, {"src/sub/deep/X.cs": "class X { }",
+                              "src/sub/deep/Y.cs": "class Y { }", "src/A.cs": "class A { }"})
+        tree, _ = self.assert_full_map(project, "-L", "2")
+        self.assertIn("    sub/deep/ (2 files, folded)", tree)
+        code, full, _ = run_main(project, "-L", "2", "--max-lines", "0")
+        self.assertEqual(code, 0)
+        self.assertEqual(full.splitlines()[-1], FOLDED_HINT)
+
+    def test_max_lines_0_has_no_full_map_line(self):
+        for options in ([], ["--members"]):
+            with self.subTest(options=options):
+                _, notes = self.tree(self.big_folder(), "--max-lines", "0", *options)
+                self.assertEqual(notes, ["Listing: folder walk."])
+        _, notes = self.tree(self.members_project(), "--members", "--max-lines", "0")
+        self.assertEqual(notes, ["Listing: folder walk."])
 
 
 @unittest.skipUnless(shutil.which("git"), "git is not installed")
